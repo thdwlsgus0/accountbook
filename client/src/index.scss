@@ -2728,3 +2728,103 @@ span.memo-tag {
     scroll-behavior: auto !important;
   }
 }
+
+// 카드·은행 내역 가져오기
+.statement-import {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+
+  h3 {
+    margin: 0;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  > button[type='submit'] {
+    width: 100%;
+    padding: 0.7rem;
+  }
+}
+
+.statement-import-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.statement-mapping {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem 0.8rem;
+
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+
+    > span {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--color-muted);
+    }
+  }
+
+  select {
+    min-width: 0;
+  }
+}
+
+.statement-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+// 표가 화면보다 넓으면 표 안에서만 가로로 스크롤한다 (페이지 전체가 옆으로 밀리지 않게).
+.statement-table-wrap {
+  overflow-x: auto;
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.statement-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+
+  th,
+  td {
+    padding: 0.4rem 0.5rem;
+    border-bottom: 1px solid var(--color-border);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  th {
+    position: sticky;
+    top: 0;
+    background: var(--color-bg-accent);
+    font-weight: 600;
+    z-index: 1;
+  }
+
+  .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  select {
+    padding: 0.2rem 0.3rem;
+    font-size: 0.8rem;
+  }
+
+  tr.is-off td {
+    color: var(--color-muted);
+  }
+}

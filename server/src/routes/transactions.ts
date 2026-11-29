@@ -344,6 +344,66 @@ router.post('/', async (req: Request<{}, {}, TransactionBody>, res: Response) =>
   res.status(201).json({ id: result.insertId });
 });
 
+// 여러 건 한꺼번에 기록 (카드사·은행 이용내역 파일 가져오기). 항목마다 한 건 기록과 같은 규칙으로 검사하고,
+// 하나라도 틀리면 아무것도 저장하지 않는다 (몇 번째 항목이 왜 틀렸는지 알려준다). 통과하면 INSERT 한 번으로 넣는다.
+const BULK_LIMIT = 500;
+
+router.post('/bulk', async (req: Request<{}, {}, { items?: TransactionBody[] }>, res: Response) => {
+  const items = req.body.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: { message: '기록할 내역이 없습니다.' } });
+  }
+  if (items.length > BULK_LIMIT) {
+    return res.status(400).json({ error: { message: `한 번에 ${BULK_LIMIT}건까지 기록할 수 있어요.` } });
+  }
+
+  const values: unknown[][] = [];
+  for (const [i, item] of items.entries()) {
+    const fail = (message: string) =>
+      res.status(400).json({ error: { message: `${i + 1}번째 내역: ${message}` }, index: i });
+    if (!item || !isValidTransactionBody(item)) return fail('종류, 금액(0보다 큼), 날짜를 확인해주세요.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.occurredOn)) return fail('날짜 형식을 확인해주세요.');
+    if (item.memo && item.memo.length > 255) return fail('메모는 255자 이내로 적어주세요.');
+    const split = parseSplit(item);
+    if (!split.ok) return fail(split.message);
+    const payment = parsePaymentMethod(item.paymentMethod);
+    if (!payment.ok) return fail(payment.message);
+    values.push([
+      req.householdId,
+      req.userId,
+      item.categoryId || null,
+      item.type,
+      item.amount,
+      item.memo || null,
+      item.occurredOn,
+      split.value.splitType,
+      split.value.payerSharePercent,
+      item.type === 'expense' ? payment.value : null,
+    ]);
+  }
+
+  // 다른 가계부의 카테고리를 붙이지 못하게, 고른 카테고리가 이 가계부 것인지 한 번에 확인한다.
+  const categoryIds = [...new Set(values.map((v) => v[2]).filter((id): id is number => typeof id === 'number'))];
+  if (categoryIds.length > 0) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM categories WHERE household_id = ? AND id IN (${categoryIds.map(() => '?').join(',')})`,
+      [req.householdId, ...categoryIds]
+    );
+    if (rows.length !== categoryIds.length) {
+      return res.status(400).json({ error: { message: '이 가계부에 없는 카테고리가 들어 있어요.' } });
+    }
+  }
+
+  const [result] = await pool.query<ResultSetHeader>(
+    `INSERT INTO transactions
+       (household_id, user_id, category_id, type, amount, memo, occurred_on, split_type, payer_share_percent,
+        payment_method)
+     VALUES ?`,
+    [values]
+  );
+  res.status(201).json({ inserted: result.affectedRows });
+});
+
 router.put('/:id', async (req: Request<{ id: string }, {}, TransactionBody>, res: Response) => {
   if (!isValidTransactionBody(req.body)) {
     return res.status(400).json({ error: { message: '종류, 금액(0보다 큼), 날짜를 확인해주세요.' } });

@@ -15,6 +15,7 @@ import { computeBalances, computeTransfers } from '../utils/settlement';
 import SettlementTransfers from '../components/SettlementTransfers';
 import { deleteReceipt, uploadReceipt } from '../utils/receipt';
 import MemoText from '../components/MemoText';
+import StatementImport from '../components/StatementImport';
 import { useToast } from '../context/ToastContext';
 import TransactionSearch, {
   EMPTY_FILTERS,
@@ -328,6 +329,7 @@ export default function TransactionsPage() {
               </button>
             )}
           </div>
+          {currentId && <StatementImport householdId={currentId} categories={categories} onImported={refresh} />}
         </>
       )}
 

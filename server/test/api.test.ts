@@ -274,3 +274,64 @@ describe('GET /summary/settlement (이번 달 정산)', () => {
     ]);
   });
 });
+
+describe('POST /transactions/bulk (이용내역 파일 가져오기)', () => {
+  const item = (patch: Record<string, unknown> = {}) => ({
+    type: 'expense',
+    amount: 12500,
+    occurredOn: '2026-11-17',
+    memo: '스타벅스',
+    paymentMethod: 'card',
+    ...patch,
+  });
+
+  it('여러 건을 INSERT 한 번으로 기록한다', async () => {
+    fakeDb.on(/INSERT INTO transactions/, ok({ affectedRows: 2 }));
+    const res = await request(app)
+      .post(`${base}/transactions/bulk`)
+      .set(auth)
+      .send({ items: [item(), item({ amount: 64000, memo: '아웃백', splitType: 'personal' })] });
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ inserted: 2 });
+    const inserts = fakeDb.callsMatching(/INSERT INTO transactions/);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0].params).toEqual([
+      [
+        [H, ME, null, 'expense', 12500, '스타벅스', '2026-11-17', 'shared', 50, 'card'],
+        [H, ME, null, 'expense', 64000, '아웃백', '2026-11-17', 'personal', 100, 'card'],
+      ],
+    ]);
+  });
+
+  it('하나라도 틀리면 몇 번째인지 알려주고 아무것도 저장하지 않는다', async () => {
+    const res = await request(app)
+      .post(`${base}/transactions/bulk`)
+      .set(auth)
+      .send({ items: [item(), item({ amount: 0 }), item()] });
+    expect(res.status).toBe(400);
+    expect(res.body.index).toBe(1);
+    expect(res.body.error.message).toMatch(/^2번째 내역/);
+    expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
+  });
+
+  it.each([
+    ['빈 목록', { items: [] }],
+    ['목록이 아님', { items: 'nope' }],
+    ['501건', { items: Array.from({ length: 501 }, () => item()) }],
+    ['날짜 형식이 이상함', { items: [item({ occurredOn: '2026/11/17' })] }],
+  ])('%s → 400', async (_name, body) => {
+    const res = await request(app).post(`${base}/transactions/bulk`).set(auth).send(body);
+    expect(res.status).toBe(400);
+    expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
+  });
+
+  it('다른 가계부의 카테고리를 붙이려 하면 거절한다', async () => {
+    fakeDb.on(/SELECT id FROM categories WHERE household_id = \? AND id IN/, [{ id: 3 }]);
+    const res = await request(app)
+      .post(`${base}/transactions/bulk`)
+      .set(auth)
+      .send({ items: [item({ categoryId: 3 }), item({ categoryId: 999 })] });
+    expect(res.status).toBe(400);
+    expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
+  });
+});
