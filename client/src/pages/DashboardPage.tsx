@@ -9,7 +9,9 @@ import UpcomingRecurringBanner from '../components/UpcomingRecurringBanner';
 import GoalReminderBanner from '../components/GoalReminderBanner';
 import YearReportBanner from '../components/YearReportBanner';
 import PurchaseRequestsCard from '../components/PurchaseRequestsCard';
-import { Category, MonthSettlement, MonthSummary, SavingsGoal, Transaction } from '../types';
+import BudgetPaceBanner from '../components/BudgetPaceBanner';
+import { computeBudgetPace } from '../utils/budgetPace';
+import { Category, MonthSettlement, MonthSummary, RecurringRule, SavingsGoal, Transaction } from '../types';
 import { formatCurrency } from '../utils/format';
 import DashboardSkeleton from '../components/DashboardSkeleton';
 import AnimatedNumber from '../components/AnimatedNumber';
@@ -27,6 +29,8 @@ export default function DashboardPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  // 고정비 목록: 결제일 D-1 알림과 예산 소진 속도 계산(고정비를 하루 평균에서 빼기)에 같이 쓴다.
+  const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
   const [settlement, setSettlement] = useState<MonthSettlement | null>(null);
   const [loading, setLoading] = useState(true);
   // QuickAddForm에서 "사도 될까?" 요청을 보내면 올려서 요청 카드가 다시 불러오게 한다.
@@ -48,7 +52,6 @@ export default function DashboardPage() {
     prefetch(`/households/${currentId}/templates`);
     prefetch(`/households/${currentId}/transactions/memo-categories`);
     prefetch(`/households/${currentId}/purchase-requests`);
-    prefetch(`/households/${currentId}/recurring`);
     Promise.all([
       api.get<{ categories: Category[] }>(`/households/${currentId}/categories`),
       api.get<{ goals: SavingsGoal[] }>(`/households/${currentId}/goals`),
@@ -56,27 +59,35 @@ export default function DashboardPage() {
       setCategories(categoriesRes.data.categories);
       setGoals(goalsRes.data.goals);
     });
+    // 고정비는 없어도 대시보드는 그대로 보여야 해서 따로 받고, 실패하면 빈 목록으로 둔다.
+    api
+      .get<{ recurring: RecurringRule[] }>(`/households/${currentId}/recurring`)
+      .then((res) => setRecurringRules(res.data.recurring))
+      .catch(() => setRecurringRules([]));
   }, [currentId]);
 
   // 달마다 바뀌는 숫자들. 지출을 추가하면 이것만 다시 받는다.
   // silent: 내역 추가 직후처럼 화면을 유지한 채 숫자만 갱신할 때. 전체 로딩 화면으로 바꾸면
   // 입력 폼이 언마운트되어 "되돌리기" 안내나 에러 메시지가 바로 사라진다.
-  const load = useCallback(async (silent = false) => {
-    if (!currentId) return;
-    if (!silent) setLoading(true);
-    else setRefreshing(true);
-    const [summaryRes, transactionsRes, settlementRes] = await Promise.all([
-      api.get<MonthSummary>(`/households/${currentId}/summary`, { params: { month } }),
-      api.get<{ transactions: Transaction[] }>(`/households/${currentId}/transactions`, { params: { month } }),
-      api.get<MonthSettlement>(`/households/${currentId}/summary/settlement`, { params: { month } }),
-    ]);
-    setSummary(summaryRes.data);
-    setTransactions(transactionsRes.data.transactions);
-    setSettlement(settlementRes.data);
-    setLoading(false);
-    setRefreshing(false);
-    loadedOnce.current = true;
-  }, [currentId, month]);
+  const load = useCallback(
+    async (silent = false) => {
+      if (!currentId) return;
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
+      const [summaryRes, transactionsRes, settlementRes] = await Promise.all([
+        api.get<MonthSummary>(`/households/${currentId}/summary`, { params: { month } }),
+        api.get<{ transactions: Transaction[] }>(`/households/${currentId}/transactions`, { params: { month } }),
+        api.get<MonthSettlement>(`/households/${currentId}/summary/settlement`, { params: { month } }),
+      ]);
+      setSummary(summaryRes.data);
+      setTransactions(transactionsRes.data.transactions);
+      setSettlement(settlementRes.data);
+      setLoading(false);
+      setRefreshing(false);
+      loadedOnce.current = true;
+    },
+    [currentId, month]
+  );
 
   useEffect(() => {
     load(loadedOnce.current);
@@ -104,6 +115,18 @@ export default function DashboardPage() {
   }
 
   const budgetCategories = summary.categories.filter((c) => c.budgetLimit != null);
+  // 예산 소진 속도는 진행 중인 이번 달에만 의미가 있다 (지난달은 이미 끝났고, 다음 달은 아직 안 씀).
+  const today = new Date();
+  const isThisMonth = month === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const paces = new Map(
+    isThisMonth ? budgetCategories.map((c) => [c.categoryId, computeBudgetPace(c, recurringRules, today)] as const) : []
+  );
+  const paceWarnings = budgetCategories
+    .map((c) => ({ name: c.categoryName, pace: paces.get(c.categoryId) }))
+    .filter(
+      (w): w is { name: string; pace: NonNullable<typeof w.pace> } =>
+        !!w.pace && w.pace.status === 'warn' && w.pace.confident
+    );
 
   return (
     <div className="page">
@@ -120,7 +143,8 @@ export default function DashboardPage() {
       </div>
 
       <YearReportBanner householdId={currentId} />
-      <UpcomingRecurringBanner householdId={currentId} />
+      <UpcomingRecurringBanner householdId={currentId} rules={recurringRules} />
+      {isThisMonth && <BudgetPaceBanner householdId={currentId} warnings={paceWarnings} />}
       <GoalReminderBanner householdId={currentId} goals={goals} />
 
       <div
@@ -168,7 +192,7 @@ export default function DashboardPage() {
         <section className="card">
           <h3>예산 현황</h3>
           {budgetCategories.map((c) => (
-            <BudgetBar key={c.categoryId} category={c} />
+            <BudgetBar key={c.categoryId} category={c} pace={paces.get(c.categoryId)} />
           ))}
         </section>
       )}

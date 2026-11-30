@@ -2828,3 +2828,37 @@ span.memo-tag {
     color: var(--color-muted);
   }
 }
+
+// 예산 소진 속도 — 막대 위 "말일 예상" 표시
+.budget-track-wrap {
+  position: relative;
+}
+
+.budget-projection {
+  position: absolute;
+  top: -3px;
+  width: 3px;
+  height: 15px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--color-text);
+  opacity: 0.55;
+
+  &.warn {
+    background: var(--color-expense);
+    opacity: 1;
+  }
+}
+
+.budget-pace-note {
+  margin: 0.3rem 0 0;
+}
+
+.budget-pace-banner {
+  background: var(--color-expense-soft);
+  border-color: color-mix(in srgb, var(--color-expense) 25%, transparent);
+
+  .upcoming-banner-title {
+    color: var(--color-expense);
+  }
+}

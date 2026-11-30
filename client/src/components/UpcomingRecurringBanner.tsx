@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getOnce } from '../utils/prefetch';
 import { RecurringRule } from '../types';
 import { formatCurrency, localDateString } from '../utils/format';
 import { readDismissed, writeDismissed } from '../utils/storage';
@@ -8,19 +7,19 @@ import { readDismissed, writeDismissed } from '../utils/storage';
 // 고정비 결제일 D-1 알림. 내일이 결제일(day_of_month)인 활성 고정비 지출을 대시보드 맨 위에 띄운다.
 // 고정비는 결제일 당일에 자동 기록만 되고 미리 알려주는 게 없어서, 통장 잔고를 챙길 수 있게 하루 전에 알려준다.
 // "내일"은 서버(Vercel, UTC)가 아니라 사용자 기기 시간 기준으로 계산해야 한국 날짜와 맞는다.
-export default function UpcomingRecurringBanner({ householdId }: { householdId: number }) {
-  const [rules, setRules] = useState<RecurringRule[]>([]);
+// 고정비 목록은 대시보드가 한 번 받아서 이 알림과 예산 소진 속도 계산에 같이 넘겨준다.
+export default function UpcomingRecurringBanner({
+  householdId,
+  rules,
+}: {
+  householdId: number;
+  rules: RecurringRule[];
+}) {
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   const tomorrowKey = localDateString(tomorrow);
   const storageKey = `upcomingRecurringDismissed:${householdId}`;
   const [dismissed, setDismissed] = useState(() => readDismissed(storageKey) === tomorrowKey);
-
-  useEffect(() => {
-    getOnce<{ recurring: RecurringRule[] }>(`/households/${householdId}/recurring`)
-      .then((data) => setRules(data.recurring))
-      .catch(() => setRules([]));
-  }, [householdId]);
 
   const upcoming = rules.filter((r) => r.isActive && r.type === 'expense' && r.dayOfMonth === tomorrow.getDate());
   if (dismissed || upcoming.length === 0) return null;
