@@ -79,3 +79,16 @@ export function computeTransfers(balances: Map<number, number>): Transfer[] {
   }
   return transfers;
 }
+
+// 이미 보낸 송금을 잔액에 반영한다. A가 B에게 X를 보냈으면 A는 X만큼 덜 보내도 되고, B는 X만큼 덜 받으면 된다.
+// 송금 뒤에 지출이 더 생기면 늘어난 차액만 다시 송금 목록에 나온다. 더 많이 보냈으면 그만큼 돌려받을 돈이 된다.
+// 이미 가계부를 나간 사람이 낀 송금은 정산할 상대가 없으니 건너뛴다.
+export function applyPayments(balances: Map<number, number>, payments: Transfer[]): Map<number, number> {
+  const next = new Map(balances);
+  for (const p of payments) {
+    if (!next.has(p.fromUserId) || !next.has(p.toUserId)) continue;
+    next.set(p.fromUserId, next.get(p.fromUserId)! + p.amount);
+    next.set(p.toUserId, next.get(p.toUserId)! - p.amount);
+  }
+  return next;
+}

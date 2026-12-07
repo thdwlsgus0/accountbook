@@ -170,12 +170,40 @@ export interface Settlement {
   amount: number;
 }
 
+// 정산 송금 기록. "보냈어요"를 누르면 sent, 받는 사람이 "받았어요"를 누르면 confirmed.
+export interface SettlementPayment {
+  id: number;
+  fromUserId: number;
+  fromUserName: string;
+  toUserId: number;
+  toUserName: string;
+  amount: number;
+  status: 'sent' | 'confirmed';
+  sentAt: string;
+  confirmedAt: string | null;
+}
+
 export interface MonthSettlement {
   month: string;
+  // balance는 이미 보낸 송금을 뺀 뒤의 받을 돈(+) / 보낼 돈(-)
   members: MemberPaid[];
   totalExpense: number;
-  // "누가 누구에게 얼마" 송금 목록. 비어 있으면 이미 딱 맞게 정산된 상태. 최대 (인원 - 1)건.
+  sharedExpense: number;
+  // 남은 "누가 누구에게 얼마" 송금 목록 (이미 보낸 송금을 뺀 뒤). 최대 (인원 - 1)건.
   settlements: Settlement[];
+  payments: SettlementPayment[];
+  // 남은 송금이 없고 보낸 송금도 모두 받았다고 확인됐으면 true
+  settled: boolean;
+}
+
+// 지난 정산 기록 (/settlement-payments/history) 한 달치
+export interface SettlementHistoryMonth {
+  month: string;
+  sharedExpense: number;
+  remaining: number;
+  settlements: Settlement[];
+  payments: SettlementPayment[];
+  settled: boolean;
 }
 
 export interface MonthInsights {

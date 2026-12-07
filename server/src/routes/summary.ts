@@ -5,7 +5,7 @@ import { requireAuth } from '../middlewares/auth.js';
 import { requireHouseholdMember } from '../middlewares/household.js';
 import { syncRecurringTransactions } from '../utils/recurring.js';
 import { currentYearMonth, monthRange, previousYearMonth } from '../utils/date.js';
-import { computeBalances, computeTransfers } from '../utils/settlement.js';
+import { getMonthSettlement } from '../utils/monthSettlement.js';
 
 const router = Router({ mergeParams: true });
 router.use(requireAuth, requireHouseholdMember);
@@ -44,12 +44,6 @@ interface TotalsCompareRow extends RowDataPacket {
   previousExpense: number;
 }
 
-interface MemberPaidRow extends RowDataPacket {
-  userId: number;
-  userName: string;
-  paid: number;
-}
-
 interface DateMonthlyRow extends RowDataPacket {
   month: number;
   total: number;
@@ -69,12 +63,6 @@ interface DateTopRow extends RowDataPacket {
   amount: number;
   memo: string | null;
   categoryName: string;
-}
-
-interface SharedExpenseRow extends RowDataPacket {
-  userId: number;
-  amount: number;
-  payerSharePercent: number;
 }
 
 router.get('/', async (req: Request, res: Response) => {
@@ -417,64 +405,14 @@ router.get('/yearly', async (req: Request, res: Response) => {
   });
 });
 
-// 이번 달 "누가 누구에게 얼마" 정산 (N명).
-// - members[].paid: 그 사람이 이번 달에 낸 지출 전체(공동+개인 합친 금액) — "내가 얼마 썼나" 보여주는 용도.
-// - members[].balance: 정산 기준 받을 돈(+) / 보낼 돈(-). 전원 합은 항상 0.
-// - 실제 정산은 "공동 지출(split_type='shared')"만 갖고 계산한다. 개인 지출(personal)은
-//   전부 낸 사람 혼자 부담하는 거라 정산 대상에서 빠진다.
-// - 건별로 누가 얼마씩 부담하는지(2명이면 낸 사람 payer_share_percent% : 상대, 3명 이상이면
-//   기본값 50%는 균등 분할 등)는 utils/settlement.ts의 규칙을 따른다.
-// - settlements: 송금 목록. 가장 많이 받을 사람과 가장 많이 보낼 사람을 짝지어 최대 (인원-1)번으로 끝난다.
+// 이번 달 "누가 누구에게 얼마" 정산 (N명). 계산은 utils/monthSettlement.ts 한 곳에서 한다.
+// - members[].paid: 그 사람이 이번 달에 낸 지출 전체(공동+개인) / members[].balance: 이미 보낸 송금을 뺀 받을 돈(+)·보낼 돈(-)
+// - settlements: 남은 송금 목록 (가장 많이 받을 사람과 보낼 사람을 짝지어 최대 인원-1번)
+// - payments: 이 달 정산으로 보낸 송금 기록(보냄 / 받음 확인), settled: 정산 끝났는지
 router.get('/settlement', async (req: Request, res: Response) => {
   await syncRecurringTransactions(req.householdId);
   const month = (req.query.month as string) || currentYearMonth();
-  const [start, end] = monthRange(month);
-
-  // household_members에서 시작해서 LEFT JOIN해야, 이번 달에 한 번도 지출을 안 적은
-  // 구성원도(paid = 0으로) 목록에 빠지지 않고 나온다.
-  const [members] = await pool.query<MemberPaidRow[]>(
-    `SELECT u.id AS userId, u.name AS userName, COALESCE(SUM(t.amount), 0) AS paid
-     FROM household_members hm
-     JOIN users u ON u.id = hm.user_id
-     LEFT JOIN transactions t ON t.user_id = hm.user_id AND t.household_id = hm.household_id
-       AND t.type = 'expense' AND t.occurred_on >= ? AND t.occurred_on < ?
-     WHERE hm.household_id = ?
-     GROUP BY u.id, u.name
-     ORDER BY u.id`,
-    [start, end, req.householdId]
-  );
-
-  // SUM()은 DECIMAL이라 mysql2가 문자열로 줄 수 있어서 숫자로 확정한다.
-  const memberPaid = members.map((m) => ({ userId: m.userId, userName: m.userName, paid: Number(m.paid) }));
-  const totalExpense = memberPaid.reduce((sum, m) => sum + m.paid, 0);
-  const memberIds = memberPaid.map((m) => m.userId);
-
-  // is_settled = FALSE: "더치페이"로 이미 그때그때 정산해버린 건은 여기서 또 계산하면
-  // 중복으로 잡히니 빼야 한다.
-  const [sharedExpenses] = await pool.query<SharedExpenseRow[]>(
-    `SELECT user_id AS userId, amount, payer_share_percent AS payerSharePercent
-     FROM transactions
-     WHERE household_id = ? AND type = 'expense' AND split_type = 'shared' AND is_settled = FALSE
-       AND occurred_on >= ? AND occurred_on < ?`,
-    [req.householdId, start, end]
-  );
-
-  const balances = computeBalances(sharedExpenses, memberIds);
-  const nameOf = new Map(memberPaid.map((m) => [m.userId, m.userName]));
-  const settlements = computeTransfers(balances).map((t) => ({
-    fromUserId: t.fromUserId,
-    fromUserName: nameOf.get(t.fromUserId)!,
-    toUserId: t.toUserId,
-    toUserName: nameOf.get(t.toUserId)!,
-    amount: t.amount,
-  }));
-
-  res.json({
-    month,
-    members: memberPaid.map((m) => ({ ...m, balance: balances.get(m.userId) ?? 0 })),
-    totalExpense,
-    settlements,
-  });
+  res.json(await getMonthSettlement(req.householdId, month));
 });
 
 export default router;

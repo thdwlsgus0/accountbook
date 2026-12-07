@@ -174,7 +174,7 @@ export default function DashboardPage() {
       </div>
       <p className="swipe-hint muted small">← 밀어서 달 넘기기 →</p>
 
-      <SettlementCard data={settlement} />
+      <SettlementCard householdId={currentId} data={settlement} onChanged={() => load(true)} />
 
       <PurchaseRequestsCard householdId={currentId} refreshKey={requestsKey} onPurchased={() => load(true)} />
 

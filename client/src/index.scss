@@ -2862,3 +2862,67 @@ span.memo-tag {
     color: var(--color-expense);
   }
 }
+
+// 정산 송금 체크 (보냈어요 / 받았어요)
+.settle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.6rem;
+  text-align: left;
+
+  button {
+    padding: 0.3rem 0.75rem;
+    font-size: 0.8rem;
+  }
+}
+
+.settle-actions {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.settle-payments {
+  margin-top: 0.7rem;
+
+  p {
+    margin: 0 0 0.3rem;
+  }
+
+  .settle-row {
+    font-size: 0.88rem;
+  }
+}
+
+.settle-history-toggle {
+  margin-top: 0.7rem;
+  font-size: 0.8rem;
+  color: var(--color-muted);
+  border-style: dashed;
+}
+
+.settle-history {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.settle-history-month {
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+}
+
+.settle-history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}

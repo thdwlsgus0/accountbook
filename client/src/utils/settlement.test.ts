@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeBalances, computeTransfers, SplitLike } from './settlement';
+import { applyPayments, computeBalances, computeTransfers, SplitLike } from './settlement';
 
 const A = 1;
 const B = 2;
@@ -102,5 +102,27 @@ describe('computeTransfers (누가 누구에게 얼마)', () => {
       }
       expect([...after.values()].every((v) => v === 0)).toBe(true);
     }
+  });
+});
+
+describe('applyPayments (이미 보낸 송금 반영)', () => {
+  it('보낸 만큼 보낼 돈·받을 돈이 줄고, 남은 송금만 나온다', () => {
+    const balances = new Map([[A, 50000], [B, -10000], [C, -40000]]);
+    const after = applyPayments(balances, [{ fromUserId: C, toUserId: A, amount: 30000 }]);
+    expect([...after]).toEqual([[A, 20000], [B, -10000], [C, -10000]]);
+    expect(computeTransfers(after)).toHaveLength(2);
+  });
+
+  it('다 보내면 송금이 없고, 더 보내면 돌려받을 돈이 된다', () => {
+    const balances = new Map([[A, 5000], [B, -5000]]);
+    expect(computeTransfers(applyPayments(balances, [{ fromUserId: B, toUserId: A, amount: 5000 }]))).toEqual([]);
+    expect(computeTransfers(applyPayments(balances, [{ fromUserId: B, toUserId: A, amount: 7000 }]))).toEqual([
+      { fromUserId: A, toUserId: B, amount: 2000 },
+    ]);
+  });
+
+  it('가계부를 나간 사람이 낀 송금은 건너뛴다', () => {
+    const balances = new Map([[A, 5000], [B, -5000]]);
+    expect(applyPayments(balances, [{ fromUserId: 99, toUserId: A, amount: 5000 }])).toEqual(balances);
   });
 });

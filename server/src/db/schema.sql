@@ -152,6 +152,25 @@ CREATE TABLE IF NOT EXISTS purchase_requests (
   INDEX idx_household_status (household_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 정산 송금 기록. 정산 카드에서 "보냈어요"를 누르면 sent로 생기고, 받는 사람이 "받았어요"를 누르면 confirmed.
+-- 그 달 정산은 이 송금들을 뺀 나머지만 다시 계산한다 (utils/settlement.ts의 applyPayments).
+-- month는 어느 달 정산에 대한 송금인지 (보낸 날짜와 다를 수 있다: 11월분을 12월 2일에 보냄).
+CREATE TABLE IF NOT EXISTS settlement_payments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  household_id INT NOT NULL,
+  month CHAR(7) NOT NULL,
+  from_user_id INT NOT NULL,
+  to_user_id INT NOT NULL,
+  amount INT NOT NULL,
+  status ENUM('sent', 'confirmed') NOT NULL DEFAULT 'sent',
+  sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  confirmed_at DATETIME NULL,
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_household_month (household_id, month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 카테고리별 월간 예산
 CREATE TABLE IF NOT EXISTS budgets (
   id INT AUTO_INCREMENT PRIMARY KEY,

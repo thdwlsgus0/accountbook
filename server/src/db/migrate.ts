@@ -97,6 +97,25 @@ const MIGRATIONS: Migration[] = [
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
   },
   {
+    name: 'table settlement_payments',
+    isApplied: tableExists('settlement_payments'),
+    statements: [`CREATE TABLE IF NOT EXISTS settlement_payments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  household_id INT NOT NULL,
+  month CHAR(7) NOT NULL,
+  from_user_id INT NOT NULL,
+  to_user_id INT NOT NULL,
+  amount INT NOT NULL,
+  status ENUM('sent', 'confirmed') NOT NULL DEFAULT 'sent',
+  sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  confirmed_at DATETIME NULL,
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_household_month (household_id, month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
+  },
+  {
     name: 'column categories.is_date',
     isApplied: columnExists('categories', 'is_date'),
     statements: [

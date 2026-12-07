@@ -264,6 +264,7 @@ describe('GET /summary/settlement (이번 달 정산)', () => {
       { userId: 1, amount: 90000, payerSharePercent: 50 },
       { userId: 2, amount: 30000, payerSharePercent: 50 },
     ]);
+    fakeDb.on(/FROM settlement_payments/, []);
     const res = await request(app).get(`${base}/summary/settlement`).query({ month: '2026-11' }).set(auth);
     expect(res.status).toBe(200);
     expect(res.body.totalExpense).toBe(120000);
@@ -333,5 +334,111 @@ describe('POST /transactions/bulk (이용내역 파일 가져오기)', () => {
       .send({ items: [item({ categoryId: 3 }), item({ categoryId: 999 })] });
     expect(res.status).toBe(400);
     expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
+  });
+});
+
+describe('정산 송금 기록 (보냈어요 / 받았어요)', () => {
+  const MEMBERS = [
+    { userId: 1, userName: '지수', paid: 90000 },
+    { userId: 2, userName: '민호', paid: 30000 },
+    { userId: 3, userName: '서연', paid: 0 },
+  ];
+  const SHARED = [
+    { userId: 1, amount: 90000, payerSharePercent: 50 },
+    { userId: 2, amount: 30000, payerSharePercent: 50 },
+  ];
+  const settlementWith = async (payments: unknown[]) => {
+    fakeDb.on(/FROM household_members hm/, MEMBERS);
+    fakeDb.on(/split_type = 'shared' AND is_settled = FALSE/, SHARED);
+    fakeDb.on(/FROM settlement_payments/, payments);
+    const res = await request(app).get(`${base}/summary/settlement`).query({ month: '2026-11' }).set(auth);
+    return res.body;
+  };
+
+  it('이미 보낸 송금은 빼고 남은 송금만 보여준다 (서연 4만 중 3만 보냄 → 1만 남음)', async () => {
+    const body = await settlementWith([{ id: 1, fromUserId: 3, toUserId: 1, amount: 30000, status: 'sent' }]);
+    // 둘 다 1만원이라 순서는 정해져 있지 않다
+    expect(body.settlements).toHaveLength(2);
+    expect(body.settlements).toEqual(
+      expect.arrayContaining([
+        { fromUserId: 3, fromUserName: '서연', toUserId: 1, toUserName: '지수', amount: 10000 },
+        { fromUserId: 2, fromUserName: '민호', toUserId: 1, toUserName: '지수', amount: 10000 },
+      ])
+    );
+    expect(body.payments[0]).toMatchObject({ fromUserName: '서연', toUserName: '지수', status: 'sent' });
+    expect(body.settled).toBe(false);
+  });
+
+  it('다 보냈어도 받았다고 확인되기 전엔 정산 끝이 아니다', async () => {
+    const sent = [
+      { id: 1, fromUserId: 3, toUserId: 1, amount: 40000, status: 'confirmed' },
+      { id: 2, fromUserId: 2, toUserId: 1, amount: 10000, status: 'sent' },
+    ];
+    expect((await settlementWith(sent)).settlements).toEqual([]);
+    expect((await settlementWith(sent)).settled).toBe(false);
+    sent[1].status = 'confirmed';
+    expect((await settlementWith(sent)).settled).toBe(true);
+  });
+
+  it('"보냈어요"는 로그인한 사람이 보낸 것으로 기록한다', async () => {
+    fakeDb.on(/SELECT 1 FROM household_members WHERE household_id = \? AND user_id = \?/, [{ 1: 1 }]);
+    fakeDb.on(/INSERT INTO settlement_payments/, ok({ insertId: 9 }));
+    const res = await request(app)
+      .post(`${base}/settlement-payments`)
+      .set(auth)
+      .send({ month: '2026-11', toUserId: 1, amount: 40000 });
+    expect(res.status).toBe(201);
+    const [insert] = fakeDb.callsMatching(/INSERT INTO settlement_payments/);
+    expect(insert.params).toEqual([H, '2026-11', ME, 1, 40000]);
+  });
+
+  it.each([
+    ['달 형식이 이상함', { month: '2026-13', toUserId: 1, amount: 1000 }],
+    ['금액이 0', { month: '2026-11', toUserId: 1, amount: 0 }],
+    ['금액이 소수', { month: '2026-11', toUserId: 1, amount: 10.5 }],
+    ['나에게 보냄', { month: '2026-11', toUserId: ME, amount: 1000 }],
+  ])('%s → 400', async (_name, body) => {
+    const res = await request(app).post(`${base}/settlement-payments`).set(auth).send(body);
+    expect(res.status).toBe(400);
+    expect(fakeDb.callsMatching(/INSERT INTO settlement_payments/)).toHaveLength(0);
+  });
+
+  it('다른 가계부 사람에게는 보낼 수 없다', async () => {
+    fakeDb.on(/SELECT 1 FROM household_members WHERE household_id = \? AND user_id = \?/, []);
+    const res = await request(app).post(`${base}/settlement-payments`).set(auth).send({ month: '2026-11', toUserId: 42, amount: 1000 });
+    expect(res.status).toBe(400);
+  });
+
+  it('"받았어요"는 받는 사람만, 확인 전 송금만 (조건이 UPDATE에 걸려 있다)', async () => {
+    fakeDb.on(/UPDATE settlement_payments SET status = 'confirmed'/, ok({ affectedRows: 0 }));
+    const res = await request(app).post(`${base}/settlement-payments/5/confirm`).set(auth);
+    expect(res.status).toBe(409);
+    const [update] = fakeDb.callsMatching(/UPDATE settlement_payments/);
+    expect(update.sql).toContain("to_user_id = ? AND status = 'sent'");
+    expect(update.params).toEqual(['5', H, ME]);
+  });
+
+  it('확인된 송금은 지울 수 없고, 확인 전 송금은 보낸 사람·받는 사람만 지운다', async () => {
+    fakeDb.on(/DELETE FROM settlement_payments/, ok({ affectedRows: 0 }));
+    const res = await request(app).delete(`${base}/settlement-payments/5`).set(auth);
+    expect(res.status).toBe(409);
+    const [del] = fakeDb.callsMatching(/DELETE FROM settlement_payments/);
+    expect(del.sql).toContain("status = 'sent' AND (from_user_id = ? OR to_user_id = ?)");
+  });
+
+  it('지난 기록은 공동 지출도 송금도 없던 달을 빼고 달마다 남은 금액을 준다', async () => {
+    fakeDb.on(/FROM household_members hm/, MEMBERS);
+    // 공동 지출은 쿼리 파라미터의 시작일이 2026-11-01인 달에만 있다고 흉내 낸다
+    fakeDb.on(/split_type = 'shared' AND is_settled = FALSE/, (params: unknown[]) =>
+      params[1] === '2026-11-01' ? SHARED : []
+    );
+    fakeDb.on(/FROM settlement_payments/, []);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 7));
+    const res = await request(app).get(`${base}/settlement-payments/history`).query({ months: 3 }).set(auth);
+    vi.useRealTimers();
+    expect(res.status).toBe(200);
+    expect(res.body.months).toHaveLength(1);
+    expect(res.body.months[0]).toMatchObject({ month: '2026-11', sharedExpense: 120000, remaining: 50000, settled: false });
   });
 });
