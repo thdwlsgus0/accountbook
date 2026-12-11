@@ -171,6 +171,16 @@ CREATE TABLE IF NOT EXISTS settlement_payments (
   INDEX idx_household_month (household_id, month)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 고정비 자동 감지에서 "아니에요"로 넘긴 메모. 가계부 구성원 모두에게 다시 권하지 않는다.
+-- memo_key는 태그·공백·대소문자를 뺀 비교용 메모 (utils/recurringDetect.ts의 memoKey).
+CREATE TABLE IF NOT EXISTS recurring_suggestion_dismissals (
+  household_id INT NOT NULL,
+  memo_key VARCHAR(255) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (household_id, memo_key),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 카테고리별 월간 예산
 CREATE TABLE IF NOT EXISTS budgets (
   id INT AUTO_INCREMENT PRIMARY KEY,

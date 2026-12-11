@@ -116,6 +116,17 @@ const MIGRATIONS: Migration[] = [
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
   },
   {
+    name: 'table recurring_suggestion_dismissals',
+    isApplied: tableExists('recurring_suggestion_dismissals'),
+    statements: [`CREATE TABLE IF NOT EXISTS recurring_suggestion_dismissals (
+  household_id INT NOT NULL,
+  memo_key VARCHAR(255) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (household_id, memo_key),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`],
+  },
+  {
     name: 'column categories.is_date',
     isApplied: columnExists('categories', 'is_date'),
     statements: [

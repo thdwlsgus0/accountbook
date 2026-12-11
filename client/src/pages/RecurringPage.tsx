@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { api, getErrorMessage } from '../api/client';
 import { useHousehold } from '../context/HouseholdContext';
+import RecurringSuggestions from '../components/RecurringSuggestions';
 import SplitControl from '../components/SplitControl';
 import { Category, RecurringRule, SplitType, TransactionType } from '../types';
 import { formatCurrency, splitBadgeLabel } from '../utils/format';
@@ -80,6 +81,8 @@ export default function RecurringPage() {
     <div className="page">
       <h2>고정비 / 반복 지출</h2>
       <p className="muted">여기에 등록해두면 매월 지정한 날짜에 자동으로 거래 내역에 기록됩니다.</p>
+
+      {currentId && <RecurringSuggestions householdId={currentId} categories={categories} onAccepted={load} />}
 
       <form className="card" onSubmit={handleSubmit}>
         <div className="type-toggle">

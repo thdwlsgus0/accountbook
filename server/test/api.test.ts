@@ -442,3 +442,60 @@ describe('정산 송금 기록 (보냈어요 / 받았어요)', () => {
     expect(res.body.months[0]).toMatchObject({ month: '2026-11', sharedExpense: 120000, remaining: 50000, settled: false });
   });
 });
+
+describe('고정비 자동 감지', () => {
+  const tx = (memo: string, occurredOn: string, amount: number) => ({
+    memo,
+    amount,
+    occurredOn,
+    categoryId: 4,
+    splitType: 'shared',
+    payerSharePercent: 50,
+  });
+
+  it('후보를 찾되, 이미 등록한 고정비와 "아니에요"로 넘긴 메모는 뺀다', async () => {
+    fakeDb.on(/FROM transactions\s+WHERE household_id = \? AND type = 'expense' AND memo IS NOT NULL/, [
+      ...['09', '10', '11'].map((m) => tx('넷플릭스', `2026-${m}-05`, 17000)),
+      ...['09', '10', '11'].map((m) => tx('월세', `2026-${m}-01`, 500000)),
+      ...['09', '10', '11'].map((m) => tx('헬스장', `2026-${m}-10`, 50000)),
+    ]);
+    fakeDb.on(/SELECT memo FROM recurring_transactions/, [{ memo: '월세' }]);
+    fakeDb.on(/FROM recurring_suggestion_dismissals/, [{ memoKey: '헬스장' }]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 12));
+    const res = await request(app).get(`${base}/recurring/suggestions`).set(auth);
+    vi.useRealTimers();
+    expect(res.status).toBe(200);
+    expect(res.body.suggestions.map((s: { memo: string }) => s.memo)).toEqual(['넷플릭스']);
+    // 최근 6개월(7월 1일부터)만 본다
+    const [call] = fakeDb.callsMatching(/AND memo IS NOT NULL/);
+    expect(call.params).toEqual([H, '2026-07-01']);
+  });
+
+  it('"아니에요"는 가계부 전체에 기억하고, 같은 메모를 두 번 넘겨도 에러가 나지 않는다', async () => {
+    fakeDb.on(/INSERT IGNORE INTO recurring_suggestion_dismissals/, ok());
+    const res = await request(app).post(`${base}/recurring/suggestions/dismiss`).set(auth).send({ key: '넷플릭스' });
+    expect(res.status).toBe(204);
+    expect(fakeDb.callsMatching(/INSERT IGNORE/)[0].params).toEqual([H, '넷플릭스']);
+  });
+
+  it('등록할 때 skipMonth를 주면 그 달은 이미 만든 것으로 둬서 다음 달부터 자동 기록한다', async () => {
+    fakeDb.on(/INSERT INTO recurring_transactions/, ok({ insertId: 3 }));
+    const res = await request(app)
+      .post(`${base}/recurring`)
+      .set(auth)
+      .send({ type: 'expense', amount: 17000, memo: '넷플릭스', dayOfMonth: 5, skipMonth: '2026-12' });
+    expect(res.status).toBe(201);
+    const [insert] = fakeDb.callsMatching(/INSERT INTO recurring_transactions/);
+    expect(insert.sql).toContain('last_generated_month');
+    expect(insert.params.at(-1)).toBe('2026-12');
+  });
+
+  it('skipMonth 형식이 이상하면 400', async () => {
+    const res = await request(app)
+      .post(`${base}/recurring`)
+      .set(auth)
+      .send({ type: 'expense', amount: 17000, dayOfMonth: 5, skipMonth: '12월' });
+    expect(res.status).toBe(400);
+  });
+});

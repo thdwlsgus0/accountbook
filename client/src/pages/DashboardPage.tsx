@@ -10,6 +10,7 @@ import GoalReminderBanner from '../components/GoalReminderBanner';
 import YearReportBanner from '../components/YearReportBanner';
 import PurchaseRequestsCard from '../components/PurchaseRequestsCard';
 import BudgetPaceBanner from '../components/BudgetPaceBanner';
+import RecurringSuggestions from '../components/RecurringSuggestions';
 import { computeBudgetPace } from '../utils/budgetPace';
 import { Category, MonthSettlement, MonthSummary, RecurringRule, SavingsGoal, Transaction } from '../types';
 import { formatCurrency } from '../utils/format';
@@ -45,6 +46,16 @@ export default function DashboardPage() {
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
   // 카테고리와 목표는 달과 상관없어서 가계부가 바뀔 때만 받는다 (달을 넘기거나 지출을 추가할 때 다시 받지 않게).
+  // 고정비는 없어도 대시보드는 그대로 보여야 해서 따로 받고, 실패하면 빈 목록으로 둔다.
+  // 고정비 자동 감지에서 새로 등록하면 다시 부른다.
+  const loadRecurringRules = useCallback(() => {
+    if (!currentId) return;
+    api
+      .get<{ recurring: RecurringRule[] }>(`/households/${currentId}/recurring`)
+      .then((res) => setRecurringRules(res.data.recurring))
+      .catch(() => setRecurringRules([]));
+  }, [currentId]);
+
   useEffect(() => {
     if (!currentId) return;
     // 아래 카드들(빠른 입력, 템플릿, 사도 될까?, 고정비 알림)이 쓸 데이터도 지금 같이 요청해 둔다.
@@ -59,12 +70,8 @@ export default function DashboardPage() {
       setCategories(categoriesRes.data.categories);
       setGoals(goalsRes.data.goals);
     });
-    // 고정비는 없어도 대시보드는 그대로 보여야 해서 따로 받고, 실패하면 빈 목록으로 둔다.
-    api
-      .get<{ recurring: RecurringRule[] }>(`/households/${currentId}/recurring`)
-      .then((res) => setRecurringRules(res.data.recurring))
-      .catch(() => setRecurringRules([]));
-  }, [currentId]);
+    loadRecurringRules();
+  }, [currentId, loadRecurringRules]);
 
   // 달마다 바뀌는 숫자들. 지출을 추가하면 이것만 다시 받는다.
   // silent: 내역 추가 직후처럼 화면을 유지한 채 숫자만 갱신할 때. 전체 로딩 화면으로 바꾸면
@@ -144,6 +151,15 @@ export default function DashboardPage() {
 
       <YearReportBanner householdId={currentId} />
       <UpcomingRecurringBanner householdId={currentId} rules={recurringRules} />
+      <RecurringSuggestions
+        householdId={currentId}
+        categories={categories}
+        onAccepted={() => {
+          // 새 고정비가 이번 달 자동 기록을 만들 수 있어서 숫자도 다시 받는다
+          loadRecurringRules();
+          load(true);
+        }}
+      />
       {isThisMonth && <BudgetPaceBanner householdId={currentId} warnings={paceWarnings} />}
       <GoalReminderBanner householdId={currentId} goals={goals} />
 

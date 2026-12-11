@@ -270,3 +270,17 @@ export interface YearlyReport {
   savings: { total: number; count: number };
   paymentMethods: { method: PaymentMethod | null; total: number }[];
 }
+
+// 고정비 자동 감지 후보 (/recurring/suggestions)
+export interface RecurringSuggestion {
+  key: string;
+  memo: string;
+  amount: number;
+  dayOfMonth: number;
+  categoryId: number | null;
+  splitType: SplitType;
+  payerSharePercent: number;
+  monthsSeen: number;
+  // 이번 달 것을 이미 기록했는지 — 그렇다면 등록할 때 이번 달 자동 기록을 건너뛴다
+  recordedThisMonth: boolean;
+}
