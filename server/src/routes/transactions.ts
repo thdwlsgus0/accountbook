@@ -8,6 +8,7 @@ import { currentYearMonth, monthRange } from '../utils/date.js';
 import { parseSplit, SplitType } from '../utils/split.js';
 import { parsePaymentMethod, PAYMENT_METHOD_LABEL, PaymentMethod, PAYMENT_METHODS } from '../utils/payment.js';
 import { extractTags } from '../utils/tags.js';
+import { findSameDayExpenses } from '../utils/duplicates.js';
 
 const router = Router({ mergeParams: true });
 router.use(requireAuth, requireHouseholdMember);
@@ -50,6 +51,8 @@ interface TransactionBody {
   splitType?: string;
   payerSharePercent?: number;
   paymentMethod?: string | null;
+  // 같은 날 같은 금액의 지출이 이미 있어도 기록한다 ("그래도 기록하기"를 누른 경우)
+  allowDuplicate?: boolean;
 }
 
 function isValidTransactionBody(body: TransactionBody): body is Required<Pick<TransactionBody, 'type' | 'amount' | 'occurredOn'>> & TransactionBody {
@@ -322,6 +325,18 @@ router.post('/', async (req: Request<{}, {}, TransactionBody>, res: Response) =>
   const { splitType, payerSharePercent } = split.value;
   // 결제수단은 지출에만 의미가 있다.
   const paymentMethod = type === 'expense' ? payment.value : null;
+
+  // 같은 날 같은 금액의 지출이 이미 있으면 바로 저장하지 않고 409로 알려준다. 화면에서 확인받고
+  // allowDuplicate: true로 다시 보내면 저장한다. (수입은 같은 날 같은 금액이 흔하지 않고 정산과 무관해서 보지 않는다)
+  if (type === 'expense' && !req.body.allowDuplicate) {
+    const duplicates = await findSameDayExpenses(req.householdId, occurredOn, amount);
+    if (duplicates.length > 0) {
+      return res.status(409).json({
+        error: { message: '같은 날 같은 금액의 지출이 이미 있어요.', code: 'duplicate' },
+        duplicates,
+      });
+    }
+  }
 
   const [result] = await pool.query<ResultSetHeader>(
     `INSERT INTO transactions

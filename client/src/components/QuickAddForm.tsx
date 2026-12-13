@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { api, getErrorMessage } from '../api/client';
+import { api, DuplicateEntry, getDuplicates, getErrorMessage } from '../api/client';
+import DuplicateConfirm from './DuplicateConfirm';
 import { Category, ExpenseTemplate, PaymentMethod, SplitType, TransactionType } from '../types';
 import Spinner from './Spinner';
 import SplitControl from './SplitControl';
@@ -49,6 +50,8 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [requesting, setRequesting] = useState(false);
   const [notice, setNotice] = useState('');
+  // 서버가 "같은 날 같은 금액이 이미 있어요"라고 알려준 기존 내역 (확인을 기다리는 중)
+  const [duplicates, setDuplicates] = useState<DuplicateEntry[] | null>(null);
   // 기록하고 나면 올려서 문자 붙여넣기 칸을 새로 그린다(붙여넣은 문자와 결과 지우기).
   const [smsKey, setSmsKey] = useState(0);
 
@@ -92,8 +95,14 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    await record(false);
+  }
+
+  // allowDuplicate: 중복 확인에서 "그래도 기록"을 눌렀을 때 true
+  async function record(allowDuplicate: boolean) {
     setError('');
     setNotice('');
+    setDuplicates(null);
     if (!amount || Number(amount) <= 0) {
       setError('금액을 입력해주세요.');
       return;
@@ -114,6 +123,7 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
         splitType: type === 'expense' ? splitType : 'shared',
         payerSharePercent: type === 'expense' ? payerSharePercent : 50,
         paymentMethod: type === 'expense' ? paymentMethod : null,
+        allowDuplicate,
       });
       if (type === 'expense') writeLastPaymentMethod(paymentMethod);
       const recordedLabel = `${memo.trim() ? `${memo.trim()} ` : ''}${formatCurrency(Number(amount))}`;
@@ -148,7 +158,9 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
         },
       });
     } catch (err) {
-      setError(getErrorMessage(err, '기록에 실패했습니다.'));
+      const dup = getDuplicates(err);
+      if (dup) setDuplicates(dup);
+      else setError(getErrorMessage(err, '기록에 실패했습니다.'));
     } finally {
       setSubmitting(false);
     }
@@ -326,6 +338,15 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
 
       {isLargeExpense && (
         <p className="muted small large-expense-hint">💸 큰 지출이네요. 사기 전에 상대방에게 물어볼 수도 있어요.</p>
+      )}
+      {duplicates && (
+        <DuplicateConfirm
+          amount={Number(amount)}
+          duplicates={duplicates}
+          busy={submitting}
+          onConfirm={() => record(true)}
+          onCancel={() => setDuplicates(null)}
+        />
       )}
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}

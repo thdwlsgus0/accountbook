@@ -5,6 +5,7 @@ import { requireAuth } from '../middlewares/auth.js';
 import { requireHouseholdMember } from '../middlewares/household.js';
 import { parseSplit, SplitType } from '../utils/split.js';
 import { parsePaymentMethod, PaymentMethod } from '../utils/payment.js';
+import { findSameDayExpenses } from '../utils/duplicates.js';
 
 const router = Router({ mergeParams: true });
 router.use(requireAuth, requireHouseholdMember);
@@ -80,8 +81,8 @@ router.post('/', async (req: Request<{}, {}, TemplateBody>, res: Response) => {
 
 // "원탭 입력" — 템플릿 내용 그대로 지출을 하나 기록한다. 누른 사람이 낸 사람이 된다.
 // 날짜는 서버 시간대와 사용자 시간대가 다를 수 있어서(Vercel은 UTC) 클라이언트가 자기 기준 오늘을 보낸다.
-router.post('/:id/use', async (req: Request<{ id: string }, {}, { occurredOn?: string }>, res: Response) => {
-  const { occurredOn } = req.body;
+router.post('/:id/use', async (req: Request<{ id: string }, {}, { occurredOn?: string; allowDuplicate?: boolean }>, res: Response) => {
+  const { occurredOn, allowDuplicate } = req.body;
   if (!occurredOn || !/^\d{4}-\d{2}-\d{2}$/.test(occurredOn)) {
     return res.status(400).json({ error: { message: '날짜를 확인해주세요.' } });
   }
@@ -98,6 +99,17 @@ router.post('/:id/use', async (req: Request<{ id: string }, {}, { occurredOn?: s
     return res.status(404).json({ error: { message: '템플릿을 찾을 수 없습니다.' } });
   }
   const t = rows[0];
+
+  // 원탭이라 잘못 두 번 누르기 쉽다. 같은 날 같은 금액이 이미 있으면 확인받는다 (transactions POST와 같은 규칙).
+  if (!allowDuplicate) {
+    const duplicates = await findSameDayExpenses(req.householdId, occurredOn, t.amount);
+    if (duplicates.length > 0) {
+      return res.status(409).json({
+        error: { message: '오늘 같은 금액의 지출이 이미 있어요.', code: 'duplicate' },
+        duplicates,
+      });
+    }
+  }
 
   const [result] = await pool.query<ResultSetHeader>(
     `INSERT INTO transactions

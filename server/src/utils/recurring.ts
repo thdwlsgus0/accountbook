@@ -1,5 +1,6 @@
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { pool } from '../config/db.js';
+import { hasManualEntryForRule } from './duplicates.js';
 
 interface RecurringRuleRow extends RowDataPacket {
   id: number;
@@ -85,6 +86,9 @@ async function generateDueTransactions(householdId: number): Promise<void> {
     if (claim.affectedRows === 0) continue; // 다른 요청이 먼저 선점함
 
     const occurredOn = `${thisMonth}-${String(rule.day_of_month).padStart(2, '0')}`;
+    // 이번 달 것을 이미 손으로(카드 문자 붙여넣기·파일 가져오기 포함) 넣었으면 자동 기록은 만들지 않는다.
+    // (이번 달 치는 위에서 선점해 뒀으니, 다음 달에 다시 확인한다)
+    if (await hasManualEntryForRule(householdId, rule, occurredOn)) continue;
     await pool.query(
       `INSERT INTO transactions
          (household_id, user_id, category_id, type, amount, memo, occurred_on, split_type, payer_share_percent)

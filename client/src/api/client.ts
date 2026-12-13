@@ -38,3 +38,18 @@ export function getErrorMessage(err: unknown, fallback: string): string {
   }
   return fallback;
 }
+
+// 서버가 "같은 날 같은 금액의 지출이 이미 있어요"(409, code: 'duplicate')로 거절했을 때 기존 내역을 꺼낸다.
+// 화면은 이걸 보여주고 "그래도 기록"을 누르면 allowDuplicate: true로 다시 보낸다.
+export interface DuplicateEntry {
+  id: number;
+  memo: string | null;
+  userName: string;
+  categoryName: string | null;
+}
+
+export function getDuplicates(err: unknown): DuplicateEntry[] | null {
+  if (!axios.isAxiosError(err) || err.response?.status !== 409) return null;
+  const data = err.response.data as { error?: { code?: string }; duplicates?: DuplicateEntry[] } | undefined;
+  return data?.error?.code === 'duplicate' ? data.duplicates ?? [] : null;
+}

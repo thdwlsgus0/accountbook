@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, getErrorMessage } from '../api/client';
+import { api, DuplicateEntry, getDuplicates, getErrorMessage } from '../api/client';
+import DuplicateConfirm from './DuplicateConfirm';
 import { ExpenseTemplate } from '../types';
 import { formatCurrency, localDateString, splitBadgeLabel } from '../utils/format';
 import { paymentMethodLabel } from '../utils/payment';
@@ -20,23 +21,33 @@ export default function TemplateBar({ householdId, templates, onChanged, onAdded
   const [pendingId, setPendingId] = useState<number | null>(null);
   const [lastAdded, setLastAdded] = useState<{ transactionId: number; name: string } | null>(null);
   const [error, setError] = useState('');
+  // 오늘 같은 금액이 이미 있어서 확인을 기다리는 템플릿과 기존 내역
+  const [pendingDuplicate, setPendingDuplicate] = useState<{
+    template: ExpenseTemplate;
+    duplicates: DuplicateEntry[];
+  } | null>(null);
   const undoTimer = useRef<number>();
 
   useEffect(() => () => window.clearTimeout(undoTimer.current), []);
 
-  async function handleUse(t: ExpenseTemplate) {
+  // allowDuplicate: 중복 확인에서 "그래도 기록"을 눌렀을 때 true
+  async function handleUse(t: ExpenseTemplate, allowDuplicate = false) {
     setError('');
+    setPendingDuplicate(null);
     setPendingId(t.id);
     try {
       const res = await api.post<{ id: number }>(`/households/${householdId}/templates/${t.id}/use`, {
         occurredOn: localDateString(),
+        allowDuplicate,
       });
       setLastAdded({ transactionId: res.data.id, name: t.name });
       window.clearTimeout(undoTimer.current);
       undoTimer.current = window.setTimeout(() => setLastAdded(null), UNDO_MS);
       onAdded(res.data.id);
     } catch (err) {
-      setError(getErrorMessage(err, '기록에 실패했습니다.'));
+      const duplicates = getDuplicates(err);
+      if (duplicates) setPendingDuplicate({ template: t, duplicates });
+      else setError(getErrorMessage(err, '기록에 실패했습니다.'));
     } finally {
       setPendingId(null);
     }
@@ -102,6 +113,15 @@ export default function TemplateBar({ householdId, templates, onChanged, onAdded
           {editing ? '완료' : '편집'}
         </button>
       </div>
+      {pendingDuplicate && (
+        <DuplicateConfirm
+          amount={pendingDuplicate.template.amount}
+          duplicates={pendingDuplicate.duplicates}
+          busy={pendingId !== null}
+          onConfirm={() => handleUse(pendingDuplicate.template, true)}
+          onCancel={() => setPendingDuplicate(null)}
+        />
+      )}
       {lastAdded && (
         <p className="template-toast">
           "{lastAdded.name}" 기록했어요.

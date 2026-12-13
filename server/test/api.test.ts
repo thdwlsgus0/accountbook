@@ -62,6 +62,7 @@ describe('POST /transactions (기록하기)', () => {
   });
 
   it('지출을 기록하고 새 id를 돌려준다 (작성자는 로그인한 사람)', async () => {
+    fakeDb.on(/t\.occurred_on = \? AND t\.amount = \?/, []);
     fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 77 }));
     const res = await request(app)
       .post(`${base}/transactions`)
@@ -191,6 +192,7 @@ describe('템플릿 원탭 기록', () => {
     fakeDb.on(/FROM expense_templates\s+WHERE id = \?/, [
       { name: '아메리카노 2잔', amount: 9000, categoryId: 2, splitType: 'shared', payerSharePercent: 50, paymentMethod: 'naverpay' },
     ]);
+    fakeDb.on(/t\.occurred_on = \? AND t\.amount = \?/, []);
     fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 55 }));
     const res = await request(app).post(`${base}/templates/3/use`).set(auth).send({ occurredOn: '2026-11-25' });
     expect(res.status).toBe(201);
@@ -497,5 +499,49 @@ describe('고정비 자동 감지', () => {
       .set(auth)
       .send({ type: 'expense', amount: 17000, dayOfMonth: 5, skipMonth: '12월' });
     expect(res.status).toBe(400);
+  });
+});
+
+describe('중복 기록 막기', () => {
+  const DUP = [{ id: 9, memo: '스타벅스', userName: '지수', categoryName: '카페/간식' }];
+  const expense = { type: 'expense', amount: 12500, occurredOn: '2026-12-13', memo: '스타벅스 강남' };
+
+  it('같은 날 같은 금액의 지출이 있으면 저장하지 않고 409와 기존 내역을 알려준다', async () => {
+    fakeDb.on(/t\.occurred_on = \? AND t\.amount = \?/, DUP);
+    const res = await request(app).post(`${base}/transactions`).set(auth).send(expense);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('duplicate');
+    expect(res.body.duplicates).toEqual(DUP);
+    expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
+    expect(fakeDb.callsMatching(/t\.amount = \?/)[0].params).toEqual([H, '2026-12-13', 12500]);
+  });
+
+  it('"그래도 기록"(allowDuplicate)이면 확인 없이 저장한다', async () => {
+    fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 10 }));
+    const res = await request(app).post(`${base}/transactions`).set(auth).send({ ...expense, allowDuplicate: true });
+    expect(res.status).toBe(201);
+    expect(fakeDb.callsMatching(/t\.amount = \?/)).toHaveLength(0);
+  });
+
+  it('수입은 중복 확인을 하지 않는다', async () => {
+    fakeDb.on(/INSERT INTO transactions/, ok());
+    const res = await request(app).post(`${base}/transactions`).set(auth).send({ ...expense, type: 'income' });
+    expect(res.status).toBe(201);
+    expect(fakeDb.callsMatching(/t\.amount = \?/)).toHaveLength(0);
+  });
+
+  it('템플릿 원탭도 같은 규칙으로 확인하고, allowDuplicate면 기록한다', async () => {
+    fakeDb.on(/FROM expense_templates\s+WHERE id = \?/, [
+      { name: '아메리카노', amount: 4500, categoryId: 2, splitType: 'shared', payerSharePercent: 50, paymentMethod: 'card' },
+    ]);
+    fakeDb.on(/t\.occurred_on = \? AND t\.amount = \?/, DUP);
+    const first = await request(app).post(`${base}/templates/3/use`).set(auth).send({ occurredOn: '2026-12-13' });
+    expect(first.status).toBe(409);
+    fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 11 }));
+    const second = await request(app)
+      .post(`${base}/templates/3/use`)
+      .set(auth)
+      .send({ occurredOn: '2026-12-13', allowDuplicate: true });
+    expect(second.status).toBe(201);
   });
 });

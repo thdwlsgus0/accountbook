@@ -3014,3 +3014,40 @@ span.memo-tag {
     font-size: 0.82rem;
   }
 }
+
+// 중복 기록 확인
+.duplicate-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid color-mix(in srgb, var(--color-expense) 35%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--color-expense-soft);
+
+  p,
+  ul {
+    margin: 0;
+  }
+
+  ul {
+    padding-left: 1.1rem;
+    font-size: 0.88rem;
+  }
+}
+
+.duplicate-confirm-title {
+  font-weight: 700;
+  color: var(--color-expense);
+}
+
+.duplicate-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+
+  button {
+    padding: 0.35rem 0.8rem;
+    font-size: 0.85rem;
+  }
+}
