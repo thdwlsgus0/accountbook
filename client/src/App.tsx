@@ -1,5 +1,7 @@
 import { lazy, ReactNode, Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import ErrorBoundary from './components/ErrorBoundary';
+import { PageErrorFallback } from './components/ErrorFallbacks';
 import { AuthProvider } from './context/AuthContext';
 import { HouseholdProvider } from './context/HouseholdContext';
 import { ToastProvider } from './context/ToastContext';
@@ -22,12 +24,17 @@ const BudgetsPage = lazy(() => import('./pages/BudgetsPage'));
 const GoalsPage = lazy(() => import('./pages/GoalsPage'));
 const HouseholdPage = lazy(() => import('./pages/HouseholdPage'));
 
+// 페이지마다 에러 경계를 둔다: 한 페이지에서 에러가 나도 내비게이션 바는 그대로 있고, 그 자리에만 에러 화면이 뜬다.
+// 다른 페이지로 이동하면(pathname이 바뀌면) 에러 상태를 풀고 새 페이지를 그린다.
 function Layout({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
   return (
     <>
       <NavBar />
       <main>
-        <Suspense fallback={<LoadingScreen />}>{children}</Suspense>
+        <ErrorBoundary resetKeys={[pathname]} fallback={(props) => <PageErrorFallback {...props} />}>
+          <Suspense fallback={<LoadingScreen />}>{children}</Suspense>
+        </ErrorBoundary>
       </main>
     </>
   );

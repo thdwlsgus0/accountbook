@@ -16,6 +16,7 @@ import { Category, MonthSettlement, MonthSummary, RecurringRule, SavingsGoal, Tr
 import { formatCurrency } from '../utils/format';
 import DashboardSkeleton from '../components/DashboardSkeleton';
 import AnimatedNumber from '../components/AnimatedNumber';
+import { CardBoundary } from '../components/ErrorFallbacks';
 import { prefetch } from '../utils/prefetch';
 
 function currentYearMonth(): string {
@@ -149,19 +150,26 @@ export default function DashboardPage() {
         </button>
       </div>
 
-      <YearReportBanner householdId={currentId} />
-      <UpcomingRecurringBanner householdId={currentId} rules={recurringRules} />
-      <RecurringSuggestions
-        householdId={currentId}
-        categories={categories}
-        onAccepted={() => {
-          // 새 고정비가 이번 달 자동 기록을 만들 수 있어서 숫자도 다시 받는다
-          loadRecurringRules();
-          load(true);
-        }}
-      />
-      {isThisMonth && <BudgetPaceBanner householdId={currentId} warnings={paceWarnings} />}
-      <GoalReminderBanner householdId={currentId} goals={goals} />
+      {/* 카드마다 에러 경계를 둬서, 카드 하나가 깨져도 대시보드의 나머지는 그대로 보이게 한다 */}
+      <CardBoundary title="알림">
+        <YearReportBanner householdId={currentId} />
+        <UpcomingRecurringBanner householdId={currentId} rules={recurringRules} />
+      </CardBoundary>
+      <CardBoundary title="고정비 추천">
+        <RecurringSuggestions
+          householdId={currentId}
+          categories={categories}
+          onAccepted={() => {
+            // 새 고정비가 이번 달 자동 기록을 만들 수 있어서 숫자도 다시 받는다
+            loadRecurringRules();
+            load(true);
+          }}
+        />
+      </CardBoundary>
+      <CardBoundary title="예산 알림">
+        {isThisMonth && <BudgetPaceBanner householdId={currentId} warnings={paceWarnings} />}
+        <GoalReminderBanner householdId={currentId} goals={goals} />
+      </CardBoundary>
 
       <div
         key={summary.month}
@@ -190,27 +198,35 @@ export default function DashboardPage() {
       </div>
       <p className="swipe-hint muted small">← 밀어서 달 넘기기 →</p>
 
-      <SettlementCard householdId={currentId} data={settlement} onChanged={() => load(true)} />
+      <CardBoundary title="이번 달 정산">
+        <SettlementCard householdId={currentId} data={settlement} onChanged={() => load(true)} />
+      </CardBoundary>
 
-      <PurchaseRequestsCard householdId={currentId} refreshKey={requestsKey} onPurchased={() => load(true)} />
+      <CardBoundary title="사도 될까?">
+        <PurchaseRequestsCard householdId={currentId} refreshKey={requestsKey} onPurchased={() => load(true)} />
+      </CardBoundary>
 
-      <QuickAddForm
-        householdId={currentId}
-        categories={categories}
-        onAdded={(newId) => {
-          setHighlightId(newId ?? null);
-          load(true);
-        }}
-        onRequested={() => setRequestsKey((k) => k + 1)}
-      />
+      <CardBoundary title="빠른 입력">
+        <QuickAddForm
+          householdId={currentId}
+          categories={categories}
+          onAdded={(newId) => {
+            setHighlightId(newId ?? null);
+            load(true);
+          }}
+          onRequested={() => setRequestsKey((k) => k + 1)}
+        />
+      </CardBoundary>
 
       {budgetCategories.length > 0 && (
-        <section className="card">
-          <h3>예산 현황</h3>
-          {budgetCategories.map((c) => (
-            <BudgetBar key={c.categoryId} category={c} pace={paces.get(c.categoryId)} />
-          ))}
-        </section>
+        <CardBoundary title="예산 현황">
+          <section className="card">
+            <h3>예산 현황</h3>
+            {budgetCategories.map((c) => (
+              <BudgetBar key={c.categoryId} category={c} pace={paces.get(c.categoryId)} />
+            ))}
+          </section>
+        </CardBoundary>
       )}
 
       {goals.length > 0 && (
@@ -235,10 +251,12 @@ export default function DashboardPage() {
         </section>
       )}
 
-      <section className="card">
-        <h3>최근 내역</h3>
-        <TransactionList transactions={transactions.slice(0, 8)} highlightId={highlightId} />
-      </section>
+      <CardBoundary title="최근 내역">
+        <section className="card">
+          <h3>최근 내역</h3>
+          <TransactionList transactions={transactions.slice(0, 8)} highlightId={highlightId} />
+        </section>
+      </CardBoundary>
     </div>
   );
 }

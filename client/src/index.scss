@@ -2976,3 +2976,41 @@ span.memo-tag {
     font-size: 0.85rem;
   }
 }
+
+// 에러 경계가 보여주는 화면
+.error-fallback {
+  text-align: center;
+  padding-inline: 1rem;
+
+  p {
+    margin: 0;
+    max-width: 36ch;
+  }
+}
+
+.error-fallback-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.error-fallback-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.error-fallback-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-style: dashed;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+
+  button {
+    padding: 0.3rem 0.8rem;
+    font-size: 0.82rem;
+  }
+}
