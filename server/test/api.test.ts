@@ -545,3 +545,101 @@ describe('중복 기록 막기', () => {
     expect(second.status).toBe(201);
   });
 });
+
+describe('구성원 관리', () => {
+  // 구성원 확인은 1분 기억되므로(캐시), 역할별 테스트는 서로 다른 가계부 번호를 쓴다.
+  // 가계부 50번대: ME가 구성원(member), 60번대: ME가 관리자(owner)
+  const roleFor = (householdId: unknown, userId: unknown) => {
+    if (userId === ME) return Number(householdId) >= 60 ? [{ role: 'owner' }] : [{ role: 'member' }];
+    return [{ role: 'member' }];
+  };
+  beforeEach(() => {
+    fakeDb.on(/FROM household_members WHERE household_id = \? AND user_id = \?/, (p: unknown[]) => roleFor(p[0], p[1]));
+  });
+  const members = (n: number) => Array.from({ length: n }, (_, i) => ({ userId: i + 1, role: i === 0 ? 'owner' : 'member' }));
+
+  it('구성원은 가계부를 나갈 수 있다', async () => {
+    fakeDb.on(/SELECT user_id AS userId, role FROM household_members/, members(3));
+    fakeDb.on(/DELETE FROM household_members/, ok());
+    const res = await request(app).post('/api/households/50/leave').set(auth);
+    expect(res.status).toBe(204);
+    expect(fakeDb.callsMatching(/DELETE FROM household_members/)[0].params).toEqual([50, ME]);
+  });
+
+  it('관리자는 관리자를 넘기기 전엔 나갈 수 없다', async () => {
+    fakeDb.on(/SELECT user_id AS userId, role FROM household_members/, members(3));
+    const res = await request(app).post('/api/households/60/leave').set(auth);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toMatch(/관리자를 넘긴 뒤/);
+  });
+
+  it('마지막 한 명은 나갈 수 없다', async () => {
+    fakeDb.on(/SELECT user_id AS userId, role FROM household_members/, members(1));
+    const res = await request(app).post('/api/households/51/leave').set(auth);
+    expect(res.status).toBe(409);
+    expect(fakeDb.callsMatching(/DELETE FROM household_members/)).toHaveLength(0);
+  });
+
+  it.each([
+    ['내보내기', (r: request.Agent) => r.delete('/api/households/52/members/7')],
+    ['관리자 넘기기', (r: request.Agent) => r.post('/api/households/52/owner').send({ userId: 7 })],
+    ['초대 코드 다시 만들기', (r: request.Agent) => r.post('/api/households/52/invite-code')],
+  ])('관리자가 아니면 %s를 할 수 없다 (403)', async (_name, call) => {
+    const res = await call(request.agent(app).set(auth) as unknown as request.Agent);
+    expect(res.status).toBe(403);
+  });
+
+  it('관리자는 다른 구성원을 내보낼 수 있고, 나 자신은 내보낼 수 없다', async () => {
+    fakeDb.on(/DELETE FROM household_members/, ok());
+    expect((await request(app).delete(`/api/households/61/members/${ME}`).set(auth)).status).toBe(400);
+    const res = await request(app).delete('/api/households/61/members/7').set(auth);
+    expect(res.status).toBe(204);
+    expect(fakeDb.callsMatching(/DELETE FROM household_members/)[0].params).toEqual([61, 7]);
+  });
+
+  it('내보낸 사람은 1분 기억(캐시)이 남지 않고 바로 접근이 막힌다', async () => {
+    const other = { Authorization: `Bearer ${signToken({ userId: 7 })}` };
+    let stillMember = true;
+    fakeDb.on(/FROM household_members WHERE household_id = \? AND user_id = \?/, (p: unknown[]) =>
+      p[1] === 7 ? (stillMember ? [{ role: 'member' }] : []) : roleFor(p[0], p[1])
+    );
+    fakeDb.on(/FROM transactions t/, []);
+    fakeDb.on(/DELETE FROM household_members/, ok());
+
+    expect((await request(app).get('/api/households/62/transactions').set(other)).status).toBe(200); // 7번이 기억됨
+    expect((await request(app).delete('/api/households/62/members/7').set(auth)).status).toBe(204);
+    stillMember = false;
+    expect((await request(app).get('/api/households/62/transactions').set(other)).status).toBe(403);
+  });
+
+  it('관리자 넘기기는 한 트랜잭션으로 상대를 관리자, 나를 구성원으로 바꾼다', async () => {
+    fakeDb.on(/SET role = 'owner'/, ok());
+    fakeDb.on(/SET role = 'member'/, ok());
+    const res = await request(app).post('/api/households/63/owner').set(auth).send({ userId: 7 });
+    expect(res.status).toBe(204);
+    expect(fakeDb.callsMatching(/SET role = 'owner'/)[0].params).toEqual([63, 7]);
+    expect(fakeDb.callsMatching(/SET role = 'member'/)[0].params).toEqual([63, ME]);
+    expect(fakeDb.connection.commit).toHaveBeenCalled();
+  });
+
+  it('구성원이 아닌 사람에게는 관리자를 넘길 수 없다 (롤백)', async () => {
+    fakeDb.on(/SET role = 'owner'/, ok({ affectedRows: 0 }));
+    const res = await request(app).post('/api/households/64/owner').set(auth).send({ userId: 99 });
+    expect(res.status).toBe(404);
+    expect(fakeDb.connection.rollback).toHaveBeenCalled();
+    expect(fakeDb.callsMatching(/SET role = 'member'/)).toHaveLength(0);
+  });
+
+  it('초대 코드를 새로 만들고, 다른 가계부 코드와 겹치면 다시 만든다', async () => {
+    let tries = 0;
+    fakeDb.on(/UPDATE households SET invite_code/, () => {
+      tries++;
+      if (tries === 1) throw Object.assign(new Error('dup'), { code: 'ER_DUP_ENTRY' });
+      return ok();
+    });
+    const res = await request(app).post('/api/households/65/invite-code').set(auth);
+    expect(res.status).toBe(200);
+    expect(res.body.inviteCode).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+    expect(tries).toBe(2);
+  });
+});

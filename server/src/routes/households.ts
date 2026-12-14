@@ -2,7 +2,7 @@ import { Request, Response, Router } from 'express';
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { pool } from '../config/db.js';
 import { requireAuth } from '../middlewares/auth.js';
-import { requireHouseholdMember } from '../middlewares/household.js';
+import { forgetMembership, requireHouseholdMember } from '../middlewares/household.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -186,6 +186,124 @@ router.get('/:householdId', requireHouseholdMember, async (req: Request, res: Re
     [req.householdId]
   );
   res.json({ ...household, members });
+});
+
+// ───────────────────────── 구성원 관리 ─────────────────────────
+// - 누구나: 가계부 나가기. 단, 관리자(owner)는 다른 사람에게 관리자를 넘긴 뒤에 나갈 수 있고(관리자 없는 가계부 방지),
+//   마지막 한 명은 나갈 수 없다(아무도 없는 가계부에 기록만 남는 것 방지).
+// - 관리자만: 구성원 내보내기, 관리자 넘기기, 초대 코드 다시 만들기.
+// 나간 사람의 지난 기록은 그대로 둔다 — 지난 내역·정산 기록이 바뀌지 않게. (정산은 남은 구성원끼리만 계산한다)
+// 구성원 확인은 인스턴스마다 1분 기억하므로(middlewares/household.ts) 바뀐 사람의 기억은 바로 지운다.
+// 다른 서버 인스턴스의 기억은 최대 1분 남을 수 있다.
+
+interface MemberRoleRow extends RowDataPacket {
+  userId: number;
+  role: 'owner' | 'member';
+}
+
+async function membersOf(householdId: number) {
+  const [rows] = await pool.query<MemberRoleRow[]>(
+    'SELECT user_id AS userId, role FROM household_members WHERE household_id = ?',
+    [householdId]
+  );
+  return rows;
+}
+
+const ownerOnly = (req: Request, res: Response) => {
+  if (req.householdRole === 'owner') return true;
+  res.status(403).json({ error: { message: '관리자만 할 수 있어요.' } });
+  return false;
+};
+
+router.post('/:householdId/leave', requireHouseholdMember, async (req: Request, res: Response) => {
+  const members = await membersOf(req.householdId);
+  if (members.length <= 1) {
+    return res.status(409).json({ error: { message: '마지막 구성원은 가계부를 나갈 수 없어요.' } });
+  }
+  if (req.householdRole === 'owner') {
+    return res.status(409).json({ error: { message: '다른 구성원에게 관리자를 넘긴 뒤에 나갈 수 있어요.' } });
+  }
+  await pool.query('DELETE FROM household_members WHERE household_id = ? AND user_id = ?', [
+    req.householdId,
+    req.userId,
+  ]);
+  forgetMembership(req.householdId, req.userId);
+  res.status(204).end();
+});
+
+router.delete(
+  '/:householdId/members/:userId',
+  requireHouseholdMember,
+  async (req: Request<{ householdId: string; userId: string }>, res: Response) => {
+    if (!ownerOnly(req, res)) return;
+    const target = Number(req.params.userId);
+    if (target === req.userId) {
+      return res.status(400).json({ error: { message: '나 자신은 내보낼 수 없어요. "가계부 나가기"를 써주세요.' } });
+    }
+    const [result] = await pool.query<ResultSetHeader>(
+      'DELETE FROM household_members WHERE household_id = ? AND user_id = ?',
+      [req.householdId, target]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: { message: '이 가계부의 구성원이 아니에요.' } });
+    }
+    forgetMembership(req.householdId, target);
+    res.status(204).end();
+  }
+);
+
+router.post(
+  '/:householdId/owner',
+  requireHouseholdMember,
+  async (req: Request<{ householdId: string }, {}, { userId?: number }>, res: Response) => {
+    if (!ownerOnly(req, res)) return;
+    const target = req.body.userId;
+    if (typeof target !== 'number' || target === req.userId) {
+      return res.status(400).json({ error: { message: '관리자를 넘길 구성원을 골라주세요.' } });
+    }
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [promoted] = await conn.query<ResultSetHeader>(
+        "UPDATE household_members SET role = 'owner' WHERE household_id = ? AND user_id = ?",
+        [req.householdId, target]
+      );
+      if (promoted.affectedRows === 0) {
+        await conn.rollback();
+        return res.status(404).json({ error: { message: '이 가계부의 구성원이 아니에요.' } });
+      }
+      await conn.query("UPDATE household_members SET role = 'member' WHERE household_id = ? AND user_id = ?", [
+        req.householdId,
+        req.userId,
+      ]);
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+    // 역할도 같이 기억해 두므로 두 사람 다 지운다
+    forgetMembership(req.householdId, req.userId);
+    forgetMembership(req.householdId, target);
+    res.status(204).end();
+  }
+);
+
+// 초대 코드가 원하지 않는 사람에게 퍼졌을 때 새로 만든다. 예전 코드로는 더 이상 들어올 수 없다.
+router.post('/:householdId/invite-code', requireHouseholdMember, async (req: Request, res: Response) => {
+  if (!ownerOnly(req, res)) return;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = generateInviteCode();
+    try {
+      await pool.query('UPDATE households SET invite_code = ? WHERE id = ?', [code, req.householdId]);
+      return res.json({ inviteCode: code });
+    } catch (err) {
+      // 다른 가계부와 코드가 겹치면(UNIQUE) 새 코드로 다시 시도
+      if ((err as { code?: string }).code !== 'ER_DUP_ENTRY') throw err;
+    }
+  }
+  res.status(500).json({ error: { message: '초대 코드를 만들지 못했어요. 다시 시도해주세요.' } });
 });
 
 export default router;
