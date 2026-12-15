@@ -82,30 +82,36 @@ router.get('/', async (req: Request, res: Response) => {
   const month = (req.query.month as string) || currentYearMonth();
   const [start, end] = monthRange(month);
 
-  const [[totals]] = await pool.query<TotalsRow[]>(
-    `SELECT
-       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
-       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
-     FROM transactions
-     WHERE household_id = ? AND occurred_on >= ? AND occurred_on < ?`,
-    [req.householdId, start, end]
-  );
-
-  // 예산이 걸려있거나(budgetLimit) 이번 달 지출이 있는(spent > 0) 카테고리만 반환한다.
-  const [byCategory] = await pool.query<CategorySummaryRow[]>(
-    `SELECT c.id AS categoryId, c.name AS categoryName, c.color AS categoryColor,
-            COALESCE(SUM(t.amount), 0) AS spent,
-            b.amount_limit AS budgetLimit
-     FROM categories c
-     LEFT JOIN transactions t ON t.category_id = c.id
-       AND t.occurred_on >= ? AND t.occurred_on < ? AND t.type = 'expense'
-     LEFT JOIN budgets b ON b.category_id = c.id AND b.month = ? AND b.household_id = c.household_id
-     WHERE c.household_id = ? AND c.type = 'expense'
-     GROUP BY c.id, c.name, c.color, b.amount_limit
-     HAVING spent > 0 OR budgetLimit IS NOT NULL
-     ORDER BY spent DESC`,
-    [start, end, month, req.householdId]
-  );
+  // 두 쿼리는 서로 기다릴 필요가 없어서 동시에 보낸다.
+  const [[[totals]], [byCategory]] = await Promise.all([
+    pool.query<TotalsRow[]>(
+      `SELECT
+         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
+         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
+       FROM transactions
+       WHERE household_id = ? AND occurred_on >= ? AND occurred_on < ?`,
+      [req.householdId, start, end]
+    ),
+    // 예산이 걸려있거나(budgetLimit) 이번 달 지출이 있는(spent > 0) 카테고리만 반환한다.
+    // 이번 달 지출을 (household_id, occurred_on) 인덱스로 먼저 모아서 카테고리에 붙인다.
+    // (예전엔 카테고리마다 그 카테고리의 "전체 기간" 거래를 다 읽고 나서 이번 달만 걸러서, 기록이 쌓일수록 느려졌다)
+    pool.query<CategorySummaryRow[]>(
+      `SELECT c.id AS categoryId, c.name AS categoryName, c.color AS categoryColor,
+              COALESCE(s.spent, 0) AS spent,
+              b.amount_limit AS budgetLimit
+       FROM categories c
+       LEFT JOIN (
+         SELECT category_id, SUM(amount) AS spent
+         FROM transactions
+         WHERE household_id = ? AND type = 'expense' AND occurred_on >= ? AND occurred_on < ?
+         GROUP BY category_id
+       ) s ON s.category_id = c.id
+       LEFT JOIN budgets b ON b.category_id = c.id AND b.month = ? AND b.household_id = c.household_id
+       WHERE c.household_id = ? AND c.type = 'expense' AND (s.spent > 0 OR b.amount_limit IS NOT NULL)
+       ORDER BY spent DESC`,
+      [req.householdId, start, end, month, req.householdId]
+    ),
+  ]);
 
   res.json({
     month,
@@ -130,21 +136,26 @@ router.get('/insights', async (req: Request, res: Response) => {
   // previousStart ~ currentEnd는 지난달 1일부터 이번 달 말일 다음날까지, 즉 두 달치를 이어붙인 구간이다.
   // 이 구간으로 한 번만 훑고, 그 안에서 currentStart를 기준으로 "이번 달/지난달"을 나눈다.
 
-  const [categories] = await pool.query<CategoryCompareRow[]>(
+  // 아래 네 쿼리는 서로 기다릴 필요가 없어서 동시에 보낸다.
+  // 카테고리별 비교도 두 달치 지출을 (household_id, occurred_on) 인덱스로 먼저 모아서 카테고리에 붙인다.
+  const categoriesQuery = pool.query<CategoryCompareRow[]>(
     `SELECT c.id AS categoryId, c.name AS categoryName, c.color AS categoryColor,
-            COALESCE(SUM(CASE WHEN t.occurred_on >= ? THEN t.amount ELSE 0 END), 0) AS current,
-            COALESCE(SUM(CASE WHEN t.occurred_on < ? THEN t.amount ELSE 0 END), 0) AS previous
+            s.current, s.previous
      FROM categories c
-     LEFT JOIN transactions t ON t.category_id = c.id AND t.type = 'expense'
-       AND t.occurred_on >= ? AND t.occurred_on < ?
-     WHERE c.household_id = ? AND c.type = 'expense'
-     GROUP BY c.id, c.name, c.color
-     HAVING current > 0 OR previous > 0
-     ORDER BY current DESC`,
-    [currentStart, currentStart, previousStart, currentEnd, req.householdId]
+     JOIN (
+       SELECT category_id,
+              SUM(CASE WHEN occurred_on >= ? THEN amount ELSE 0 END) AS current,
+              SUM(CASE WHEN occurred_on < ? THEN amount ELSE 0 END) AS previous
+       FROM transactions
+       WHERE household_id = ? AND type = 'expense' AND occurred_on >= ? AND occurred_on < ?
+       GROUP BY category_id
+     ) s ON s.category_id = c.id
+     WHERE c.household_id = ? AND c.type = 'expense' AND (s.current > 0 OR s.previous > 0)
+     ORDER BY s.current DESC`,
+    [currentStart, currentStart, req.householdId, previousStart, currentEnd, req.householdId]
   );
 
-  const [daily] = await pool.query<DailyRow[]>(
+  const dailyQuery = pool.query<DailyRow[]>(
     `SELECT DATE_FORMAT(occurred_on, '%Y-%m-%d') AS date,
             COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
             COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
@@ -156,7 +167,7 @@ router.get('/insights', async (req: Request, res: Response) => {
   );
 
   // 이번 달 수입/지출을 지난달과 통째로 비교한다 (카테고리별이 아니라 전체 합계).
-  const [[totals]] = await pool.query<TotalsCompareRow[]>(
+  const totalsQuery = pool.query<TotalsCompareRow[]>(
     `SELECT
        COALESCE(SUM(CASE WHEN occurred_on >= ? AND type = 'income' THEN amount ELSE 0 END), 0) AS currentIncome,
        COALESCE(SUM(CASE WHEN occurred_on >= ? AND type = 'expense' THEN amount ELSE 0 END), 0) AS currentExpense,
@@ -171,7 +182,7 @@ router.get('/insights', async (req: Request, res: Response) => {
   // 결제수단마다 조건부 합계를 한 줄로 구하고, 0원인 결제수단은 빼서 큰 순서로 정렬한다.
   // (처음엔 GROUP BY payment_method였는데 배포 직후 500이 나서 바꿨다. 나중에 보니 원인은 쿼리가 아니라
   //  운영 DB에 컬럼이 아직 없었던 것이었고, 그 뒤로 db/migrate.ts가 배포 때 스키마를 맞춘다. 결과는 같다.)
-  const [[paymentSums]] = await pool.query<
+  const paymentQuery = pool.query<
     (RowDataPacket & { card: number; cash: number; naverpay: number; unspecified: number })[]
   >(
     `SELECT
@@ -183,6 +194,13 @@ router.get('/insights', async (req: Request, res: Response) => {
      WHERE household_id = ? AND type = 'expense' AND occurred_on >= ? AND occurred_on < ?`,
     [req.householdId, currentStart, currentEnd]
   );
+
+  const [[categories], [daily], [[totals]], [[paymentSums]]] = await Promise.all([
+    categoriesQuery,
+    dailyQuery,
+    totalsQuery,
+    paymentQuery,
+  ]);
   const paymentMethods = [
     { method: 'card', total: Number(paymentSums.card) },
     { method: 'cash', total: Number(paymentSums.cash) },
@@ -210,7 +228,8 @@ router.get('/date-stats', async (req: Request, res: Response) => {
   const end = `${year + 1}-01-01`;
   const previousStart = `${year - 1}-01-01`;
 
-  const [monthlyRows] = await pool.query<DateMonthlyRow[]>(
+  // 아래 네 쿼리는 서로 기다릴 필요가 없어서 동시에 보낸다.
+  const monthlyQuery = pool.query<DateMonthlyRow[]>(
     `SELECT MONTH(t.occurred_on) AS month, SUM(t.amount) AS total, COUNT(*) AS count
      FROM transactions t
      JOIN categories c ON c.id = t.category_id AND c.is_date = TRUE
@@ -218,12 +237,8 @@ router.get('/date-stats', async (req: Request, res: Response) => {
      GROUP BY month`,
     [req.householdId, start, end]
   );
-  const monthly = Array.from({ length: 12 }, (_, i) => {
-    const row = monthlyRows.find((r) => Number(r.month) === i + 1);
-    return { month: i + 1, total: Number(row?.total ?? 0), count: Number(row?.count ?? 0) };
-  });
 
-  const [categories] = await pool.query<DateCategoryRow[]>(
+  const categoriesQuery = pool.query<DateCategoryRow[]>(
     `SELECT c.id AS categoryId, c.name AS categoryName, c.color AS categoryColor, SUM(t.amount) AS total
      FROM transactions t
      JOIN categories c ON c.id = t.category_id AND c.is_date = TRUE
@@ -233,7 +248,7 @@ router.get('/date-stats', async (req: Request, res: Response) => {
     [req.householdId, start, end]
   );
 
-  const [top] = await pool.query<DateTopRow[]>(
+  const topQuery = pool.query<DateTopRow[]>(
     `SELECT t.id, t.occurred_on AS occurredOn, t.amount, t.memo, c.name AS categoryName
      FROM transactions t
      JOIN categories c ON c.id = t.category_id AND c.is_date = TRUE
@@ -243,13 +258,24 @@ router.get('/date-stats', async (req: Request, res: Response) => {
     [req.householdId, start, end]
   );
 
-  const [[previous]] = await pool.query<(RowDataPacket & { total: number })[]>(
+  const previousQuery = pool.query<(RowDataPacket & { total: number })[]>(
     `SELECT COALESCE(SUM(t.amount), 0) AS total
      FROM transactions t
      JOIN categories c ON c.id = t.category_id AND c.is_date = TRUE
      WHERE t.household_id = ? AND t.type = 'expense' AND t.occurred_on >= ? AND t.occurred_on < ?`,
     [req.householdId, previousStart, start]
   );
+
+  const [[monthlyRows], [categories], [top], [[previous]]] = await Promise.all([
+    monthlyQuery,
+    categoriesQuery,
+    topQuery,
+    previousQuery,
+  ]);
+  const monthly = Array.from({ length: 12 }, (_, i) => {
+    const row = monthlyRows.find((r) => Number(r.month) === i + 1);
+    return { month: i + 1, total: Number(row?.total ?? 0), count: Number(row?.count ?? 0) };
+  });
 
   res.json({
     year,
@@ -345,14 +371,18 @@ router.get('/yearly', async (req: Request, res: Response) => {
       [h, start, end]
     ),
     q(
-      `SELECT u.id AS userId, u.name, COALESCE(SUM(t.amount), 0) AS paid, COUNT(t.id) AS count
+      `SELECT u.id AS userId, u.name, COALESCE(p.paid, 0) AS paid, COALESCE(p.count, 0) AS count
        FROM household_members hm
        JOIN users u ON u.id = hm.user_id
-       LEFT JOIN transactions t ON t.user_id = hm.user_id AND t.household_id = hm.household_id
-         AND t.type = 'expense' AND t.occurred_on >= ? AND t.occurred_on < ?
+       LEFT JOIN (
+         SELECT user_id, SUM(amount) AS paid, COUNT(*) AS count
+         FROM transactions
+         WHERE household_id = ? AND type = 'expense' AND occurred_on >= ? AND occurred_on < ?
+         GROUP BY user_id
+       ) p ON p.user_id = hm.user_id
        WHERE hm.household_id = ?
-       GROUP BY u.id, u.name ORDER BY paid DESC`,
-      [start, end, h]
+       ORDER BY paid DESC`,
+      [h, start, end, h]
     ),
     q(
       `SELECT occurred_on AS date, SUM(amount) AS total, COUNT(*) AS count
@@ -432,32 +462,40 @@ router.get('/settlement', async (req: Request, res: Response) => {
 
   // household_members에서 시작해서 LEFT JOIN해야, 이번 달에 한 번도 지출을 안 적은
   // 구성원도(paid = 0으로) 목록에 빠지지 않고 나온다.
-  const [members] = await pool.query<MemberPaidRow[]>(
-    `SELECT u.id AS userId, u.name AS userName, COALESCE(SUM(t.amount), 0) AS paid
+  // 이번 달 지출을 (household_id, occurred_on) 인덱스로 먼저 사람별로 모아서 구성원에 붙인다.
+  // (예전엔 구성원마다 그 사람의 "전체 기간" 거래를 다 읽고 나서 이번 달만 걸렀다)
+  // 아래 공동 지출 조회와는 서로 기다릴 필요가 없어서 동시에 보낸다.
+  const membersQuery = pool.query<MemberPaidRow[]>(
+    `SELECT u.id AS userId, u.name AS userName, COALESCE(p.paid, 0) AS paid
      FROM household_members hm
      JOIN users u ON u.id = hm.user_id
-     LEFT JOIN transactions t ON t.user_id = hm.user_id AND t.household_id = hm.household_id
-       AND t.type = 'expense' AND t.occurred_on >= ? AND t.occurred_on < ?
+     LEFT JOIN (
+       SELECT user_id, SUM(amount) AS paid
+       FROM transactions
+       WHERE household_id = ? AND type = 'expense' AND occurred_on >= ? AND occurred_on < ?
+       GROUP BY user_id
+     ) p ON p.user_id = hm.user_id
      WHERE hm.household_id = ?
-     GROUP BY u.id, u.name
      ORDER BY u.id`,
-    [start, end, req.householdId]
+    [req.householdId, start, end, req.householdId]
   );
-
-  // SUM()은 DECIMAL이라 mysql2가 문자열로 줄 수 있어서 숫자로 확정한다.
-  const memberPaid = members.map((m) => ({ userId: m.userId, userName: m.userName, paid: Number(m.paid) }));
-  const totalExpense = memberPaid.reduce((sum, m) => sum + m.paid, 0);
-  const memberIds = memberPaid.map((m) => m.userId);
 
   // is_settled = FALSE: "더치페이"로 이미 그때그때 정산해버린 건은 여기서 또 계산하면
   // 중복으로 잡히니 빼야 한다.
-  const [sharedExpenses] = await pool.query<SharedExpenseRow[]>(
+  const sharedQuery = pool.query<SharedExpenseRow[]>(
     `SELECT user_id AS userId, amount, payer_share_percent AS payerSharePercent
      FROM transactions
      WHERE household_id = ? AND type = 'expense' AND split_type = 'shared' AND is_settled = FALSE
        AND occurred_on >= ? AND occurred_on < ?`,
     [req.householdId, start, end]
   );
+
+  const [[members], [sharedExpenses]] = await Promise.all([membersQuery, sharedQuery]);
+
+  // SUM()은 DECIMAL이라 mysql2가 문자열로 줄 수 있어서 숫자로 확정한다.
+  const memberPaid = members.map((m) => ({ userId: m.userId, userName: m.userName, paid: Number(m.paid) }));
+  const totalExpense = memberPaid.reduce((sum, m) => sum + m.paid, 0);
+  const memberIds = memberPaid.map((m) => m.userId);
 
   const balances = computeBalances(sharedExpenses, memberIds);
   const nameOf = new Map(memberPaid.map((m) => [m.userId, m.userName]));

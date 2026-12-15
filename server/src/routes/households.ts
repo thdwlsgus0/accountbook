@@ -174,17 +174,18 @@ router.get('/mine', async (req: Request, res: Response) => {
 });
 
 router.get('/:householdId', requireHouseholdMember, async (req: Request, res: Response) => {
-  const [members] = await pool.query<MemberDetailRow[]>(
-    `SELECT u.id, u.name, u.email, hm.role
-     FROM household_members hm
-     JOIN users u ON u.id = hm.user_id
-     WHERE hm.household_id = ?`,
-    [req.householdId]
-  );
-  const [[household]] = await pool.query<HouseholdRow[]>(
-    'SELECT id, name, invite_code AS inviteCode FROM households WHERE id = ?',
-    [req.householdId]
-  );
+  const [[members], [[household]]] = await Promise.all([
+    pool.query<MemberDetailRow[]>(
+      `SELECT u.id, u.name, u.email, hm.role
+       FROM household_members hm
+       JOIN users u ON u.id = hm.user_id
+       WHERE hm.household_id = ?`,
+      [req.householdId]
+    ),
+    pool.query<HouseholdRow[]>('SELECT id, name, invite_code AS inviteCode FROM households WHERE id = ?', [
+      req.householdId,
+    ]),
+  ]);
   res.json({ ...household, members });
 });
 
