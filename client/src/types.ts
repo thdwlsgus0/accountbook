@@ -44,6 +44,8 @@ export interface Category {
   color: string;
   // 데이트/기념일 카테고리인지. 이 카테고리 지출이 "연간 데이트 비용" 통계에 잡힌다.
   isDate: boolean;
+  // 이 카테고리로 기록된 내역 수 (카테고리 목록 API가 함께 준다)
+  transactionCount?: number;
 }
 
 export interface Transaction {

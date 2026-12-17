@@ -149,6 +149,15 @@ const MIGRATIONS: Migration[] = [
     isApplied: columnExists('expense_templates', 'payment_method'),
     statements: ["ALTER TABLE expense_templates ADD COLUMN payment_method ENUM('card', 'cash', 'naverpay') NULL"],
   },
+  {
+    // 카테고리 관리 화면에서 순서를 바꿀 수 있게 한다. 기존 카테고리는 만든 순서(id)대로 번호를 매긴다.
+    name: 'column categories.sort_order',
+    isApplied: columnExists('categories', 'sort_order'),
+    statements: [
+      'ALTER TABLE categories ADD COLUMN sort_order INT NOT NULL DEFAULT 0',
+      'UPDATE categories SET sort_order = id',
+    ],
+  },
 ];
 
 async function runMigrations(): Promise<void> {

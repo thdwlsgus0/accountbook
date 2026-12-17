@@ -643,3 +643,170 @@ describe('구성원 관리', () => {
     expect(tries).toBe(2);
   });
 });
+
+describe('카테고리 관리', () => {
+  const cat = `${base}/categories`;
+
+  it('목록은 순서대로, 내역 건수를 숫자로 준다', async () => {
+    fakeDb.on(/FROM categories c\s+WHERE c\.household_id = \?/, [
+      { id: 1, name: '식비', type: 'expense', color: '#ff0000', isDate: 0, transactionCount: '12' },
+    ]);
+    const res = await request(app).get(cat).set(auth);
+    expect(res.body.categories).toEqual([
+      { id: 1, name: '식비', type: 'expense', color: '#ff0000', isDate: false, transactionCount: 12 },
+    ]);
+    expect(fakeDb.callsMatching(/ORDER BY c\.type, c\.sort_order, c\.id/)).toHaveLength(1);
+  });
+
+  describe('추가', () => {
+    it.each([
+      ['이름이 비어 있음', { name: '  ', type: 'expense' }],
+      ['이름이 50자 초과', { name: '가'.repeat(51), type: 'expense' }],
+      ['종류가 이상함', { name: '간식', type: 'gift' }],
+      ['색상이 이상함', { name: '간식', type: 'expense', color: 'red' }],
+    ])('%s → 400', async (_n, body) => {
+      const res = await request(app).post(cat).set(auth).send(body);
+      expect(res.status).toBe(400);
+      expect(fakeDb.callsMatching(/INSERT INTO categories/)).toHaveLength(0);
+    });
+
+    it('같은 종류에 같은 이름이 있으면 409', async () => {
+      fakeDb.on(/AND type = \? AND name = \?/, [{ id: 3 }]);
+      const res = await request(app).post(cat).set(auth).send({ name: '식비', type: 'expense' });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('duplicate_name');
+      expect(fakeDb.callsMatching(/INSERT INTO categories/)).toHaveLength(0);
+    });
+
+    it('이름 앞뒤 공백을 지우고 맨 뒤 순서로 추가한다 (수입은 데이트 표시 안 함)', async () => {
+      fakeDb.on(/AND type = \? AND name = \?/, []);
+      fakeDb.on(/INSERT INTO categories/, ok({ insertId: 40 }));
+      const res = await request(app)
+        .post(cat)
+        .set(auth)
+        .send({ name: ' 부업 ', type: 'income', color: '#00AA00', isDate: true });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ id: 40, name: '부업', isDate: false });
+      const [insert] = fakeDb.callsMatching(/INSERT INTO categories/);
+      expect(insert.sql).toMatch(/MAX\(sort_order\)/);
+      expect(insert.params).toEqual([H, '부업', 'income', '#00AA00', false, H, 'income']);
+    });
+  });
+
+  describe('수정', () => {
+    const found = (type: string) => fakeDb.on(/SELECT id, type FROM categories WHERE id = \?/, [{ id: 5, type }]);
+
+    it('다른 가계부의 카테고리면 404', async () => {
+      fakeDb.on(/SELECT id, type FROM categories WHERE id = \?/, []);
+      const res = await request(app).patch(`${cat}/5`).set(auth).send({ name: '간식' });
+      expect(res.status).toBe(404);
+    });
+
+    it('보낸 것만 바꾼다 (이름 + 색상)', async () => {
+      found('expense');
+      fakeDb.on(/AND type = \? AND name = \?/, []);
+      fakeDb.on(/UPDATE categories SET/, ok());
+      const res = await request(app).patch(`${cat}/5`).set(auth).send({ name: '간식', color: '#123456' });
+      expect(res.status).toBe(204);
+      const [update] = fakeDb.callsMatching(/UPDATE categories SET/);
+      expect(update.sql).toMatch(/SET name = \?, color = \? WHERE/);
+      expect(update.params).toEqual(['간식', '#123456', '5', H]);
+      // 이름 중복 확인에서 자기 자신은 뺀다
+      expect(fakeDb.callsMatching(/AND name = \?/)[0].sql).toMatch(/AND id <> \?/);
+      expect(fakeDb.callsMatching(/AND name = \?/)[0].params).toEqual([H, 'expense', '간식', '5']);
+    });
+
+    it('다른 카테고리와 이름이 겹치면 409', async () => {
+      found('expense');
+      fakeDb.on(/AND type = \? AND name = \?/, [{ id: 6 }]);
+      const res = await request(app).patch(`${cat}/5`).set(auth).send({ name: '식비' });
+      expect(res.status).toBe(409);
+      expect(fakeDb.callsMatching(/UPDATE categories/)).toHaveLength(0);
+    });
+
+    it('수입 카테고리는 데이트 표시를 할 수 없다', async () => {
+      found('income');
+      const res = await request(app).patch(`${cat}/5`).set(auth).send({ isDate: true });
+      expect(res.status).toBe(400);
+    });
+
+    it('바꿀 내용이 없으면 400', async () => {
+      found('expense');
+      const res = await request(app).patch(`${cat}/5`).set(auth).send({});
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('순서 바꾸기', () => {
+    it('그 종류의 카테고리를 전부 보내면 한 번에 순서를 매긴다', async () => {
+      fakeDb.on(/SELECT id FROM categories WHERE household_id = \? AND type = \?/, [{ id: 1 }, { id: 2 }, { id: 3 }]);
+      fakeDb.on(/UPDATE categories SET sort_order/, ok({ affectedRows: 3 }));
+      const res = await request(app).put(`${cat}/order`).set(auth).send({ type: 'expense', ids: [3, 1, 2] });
+      expect(res.status).toBe(204);
+      const [update] = fakeDb.callsMatching(/UPDATE categories SET sort_order/);
+      expect(update.params).toEqual([3, 1, 1, 2, 2, 3, H, 'expense']);
+    });
+
+    it.each([
+      ['하나가 빠짐', [3, 1]],
+      ['다른 가계부 것이 섞임', [3, 1, 99]],
+      ['같은 id가 두 번', [3, 1, 1, 2]],
+    ])('%s → 409, 바꾸지 않는다', async (_n, ids) => {
+      fakeDb.on(/SELECT id FROM categories WHERE household_id = \? AND type = \?/, [{ id: 1 }, { id: 2 }, { id: 3 }]);
+      const res = await request(app).put(`${cat}/order`).set(auth).send({ type: 'expense', ids });
+      expect(res.status).toBe(409);
+      expect(fakeDb.callsMatching(/UPDATE categories/)).toHaveLength(0);
+    });
+  });
+
+  describe('삭제', () => {
+    const rows = (list: Array<{ id: number; type: string }>) => fakeDb.on(/FOR UPDATE/, list);
+
+    it('옮길 곳 없이 지우면 내역은 미분류가 된다 (옮기는 UPDATE 없음)', async () => {
+      rows([{ id: 5, type: 'expense' }]);
+      fakeDb.on(/DELETE FROM categories/, ok());
+      const res = await request(app).delete(`${cat}/5`).set(auth);
+      expect(res.status).toBe(204);
+      expect(fakeDb.callsMatching(/SET category_id/)).toHaveLength(0);
+      expect(fakeDb.connection.commit).toHaveBeenCalled();
+    });
+
+    it('moveTo를 주면 내역·고정비·템플릿·구매 요청을 옮기고 지운다', async () => {
+      rows([
+        { id: 5, type: 'expense' },
+        { id: 7, type: 'expense' },
+      ]);
+      fakeDb.on(/SET category_id = \?/, ok());
+      fakeDb.on(/DELETE FROM categories/, ok());
+      const res = await request(app).delete(`${cat}/5?moveTo=7`).set(auth);
+      expect(res.status).toBe(204);
+      const moves = fakeDb.callsMatching(/SET category_id = \?/);
+      expect(moves.map((m) => m.sql.match(/UPDATE (\w+)/)![1])).toEqual([
+        'transactions',
+        'recurring_transactions',
+        'expense_templates',
+        'purchase_requests',
+      ]);
+      expect(moves.every((m) => JSON.stringify(m.params) === JSON.stringify([7, 5, H]))).toBe(true);
+      expect(fakeDb.callsMatching(/DELETE FROM categories/)[0].params).toEqual([5, H]);
+    });
+
+    it.each([
+      ['다른 종류(수입)로', [{ id: 5, type: 'expense' }, { id: 7, type: 'income' }], 7],
+      ['다른 가계부 카테고리로', [{ id: 5, type: 'expense' }], 7],
+      ['자기 자신으로', [{ id: 5, type: 'expense' }], 5],
+    ])('%s 옮기려 하면 400, 아무것도 바꾸지 않는다', async (_n, list, moveTo) => {
+      rows(list);
+      const res = await request(app).delete(`${cat}/5?moveTo=${moveTo}`).set(auth);
+      expect(res.status).toBe(400);
+      expect(fakeDb.callsMatching(/SET category_id|DELETE FROM categories/)).toHaveLength(0);
+      expect(fakeDb.connection.rollback).toHaveBeenCalled();
+    });
+
+    it('없는 카테고리면 404', async () => {
+      rows([]);
+      const res = await request(app).delete(`${cat}/5`).set(auth);
+      expect(res.status).toBe(404);
+    });
+  });
+});

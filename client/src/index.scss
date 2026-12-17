@@ -3104,3 +3104,137 @@ button.danger {
     margin: 0;
   }
 }
+
+// 가계부 설정 → 카테고리 관리로 가는 줄
+.household-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: inherit;
+  text-decoration: none;
+
+  &:hover {
+    border-color: var(--color-primary);
+  }
+}
+
+// 카테고리 관리
+.category-manage-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+
+.category-manage-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--color-border);
+
+  &:last-child {
+    border-bottom: none;
+  }
+}
+
+.category-manage-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+
+  > input:not([type='color']) {
+    flex: 1;
+    min-width: 8rem;
+  }
+}
+
+.category-color-input {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  flex-shrink: 0;
+
+  &::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+
+  &::-webkit-color-swatch {
+    border: 1px solid var(--color-border);
+    border-radius: 50%;
+  }
+
+  &::-moz-color-swatch {
+    border: 1px solid var(--color-border);
+    border-radius: 50%;
+  }
+}
+
+.category-manage-name {
+  flex: 1;
+  min-width: 6rem;
+  font-weight: 600;
+}
+
+.category-name-edit {
+  display: flex;
+  flex: 1;
+  gap: 0.35rem;
+  min-width: 10rem;
+
+  input {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.category-manage-actions,
+.category-delete-actions {
+  display: flex;
+  gap: 0.35rem;
+  margin-left: auto;
+
+  button {
+    padding: 0.3rem 0.65rem;
+    font-size: 0.8rem;
+  }
+}
+
+.category-delete-actions {
+  margin-left: 0;
+}
+
+.category-date-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: 2.5rem;
+  color: var(--color-muted);
+}
+
+.category-delete-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-left: 2.5rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-expense-soft);
+
+  p {
+    margin: 0;
+  }
+
+  select {
+    margin-left: 0.35rem;
+  }
+}
+
+.category-add h3 {
+  margin-top: 0;
+}

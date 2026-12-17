@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, getErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useHousehold } from '../context/HouseholdContext';
@@ -154,6 +154,14 @@ export default function HouseholdPage() {
           })}
         </ul>
       </div>
+
+      <Link to="/categories" className="card household-link">
+        <span>
+          <strong>카테고리 관리</strong>
+          <span className="muted small"> 추가 · 이름/색상 · 순서 · 삭제</span>
+        </span>
+        <span aria-hidden="true">›</span>
+      </Link>
 
       <div className="card household-leave">
         <h3>가계부 나가기</h3>

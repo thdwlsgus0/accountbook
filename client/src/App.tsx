@@ -23,6 +23,7 @@ const RecurringPage = lazy(() => import('./pages/RecurringPage'));
 const BudgetsPage = lazy(() => import('./pages/BudgetsPage'));
 const GoalsPage = lazy(() => import('./pages/GoalsPage'));
 const HouseholdPage = lazy(() => import('./pages/HouseholdPage'));
+const CategoriesPage = lazy(() => import('./pages/CategoriesPage'));
 
 // 페이지마다 에러 경계를 둔다: 한 페이지에서 에러가 나도 내비게이션 바는 그대로 있고, 그 자리에만 에러 화면이 뜬다.
 // 다른 페이지로 이동하면(pathname이 바뀌면) 에러 상태를 풀고 새 페이지를 그린다.
@@ -122,6 +123,14 @@ export default function App() {
                   element={
                     <Layout>
                       <HouseholdPage />
+                    </Layout>
+                  }
+                />
+                <Route
+                  path="/categories"
+                  element={
+                    <Layout>
+                      <CategoriesPage />
                     </Layout>
                   }
                 />
