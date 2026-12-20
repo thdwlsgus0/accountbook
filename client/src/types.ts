@@ -101,6 +101,22 @@ export interface Budget {
   amountLimit: number;
 }
 
+// 예산 추천: 카테고리별 지난달 예산과 지난 몇 달 지출 평균, 그걸 올림한 추천 금액.
+export interface BudgetSuggestion {
+  categoryId: number;
+  previousLimit: number | null;
+  average: number;
+  suggested: number;
+}
+
+export interface BudgetSuggestions {
+  month: string;
+  previousMonth: string;
+  // 평균을 낸 달 수 (지출 기록이 있었던 달만 센다, 최대 3)
+  basedOnMonths: number;
+  suggestions: BudgetSuggestion[];
+}
+
 export interface CategorySummary {
   categoryId: number;
   categoryName: string;

@@ -810,3 +810,102 @@ describe('카테고리 관리', () => {
     });
   });
 });
+
+describe('예산 쉽게 잡기', () => {
+  const b = `${base}/budgets`;
+  const expenseCats = (ids: number[]) =>
+    fakeDb.on(/SELECT id FROM categories WHERE household_id = \? AND type = 'expense'/, ids.map((id) => ({ id })));
+
+  describe('한 카테고리 저장', () => {
+    it('다른 가계부나 수입 카테고리에는 예산을 붙이지 않는다', async () => {
+      expenseCats([1, 2]);
+      const res = await request(app).put(b).set(auth).send({ categoryId: 99, month: '2026-12', amountLimit: 1000 });
+      expect(res.status).toBe(400);
+      expect(fakeDb.callsMatching(/INSERT INTO budgets/)).toHaveLength(0);
+    });
+
+    it.each([
+      ['월 형식이 이상함', { categoryId: 1, month: '2026-13', amountLimit: 1000 }],
+      ['금액이 음수', { categoryId: 1, month: '2026-12', amountLimit: -1 }],
+      ['금액이 소수', { categoryId: 1, month: '2026-12', amountLimit: 10.5 }],
+    ])('%s → 400', async (_n, body) => {
+      expenseCats([1]);
+      const res = await request(app).put(b).set(auth).send(body);
+      expect(res.status).toBe(400);
+    });
+
+    it('저장한다', async () => {
+      expenseCats([1]);
+      fakeDb.on(/INSERT INTO budgets/, ok());
+      const res = await request(app).put(b).set(auth).send({ categoryId: 1, month: '2026-12', amountLimit: 300000 });
+      expect(res.status).toBe(204);
+      expect(fakeDb.callsMatching(/INSERT INTO budgets/)[0].params).toEqual([[[H, 1, '2026-12', 300000]]]);
+    });
+  });
+
+  describe('한 번에 저장', () => {
+    it('여러 카테고리를 쿼리 한 번으로 저장한다', async () => {
+      expenseCats([1, 2]);
+      fakeDb.on(/INSERT INTO budgets/, ok({ affectedRows: 2 }));
+      const res = await request(app)
+        .put(`${b}/bulk`)
+        .set(auth)
+        .send({ month: '2026-12', items: [{ categoryId: 1, amountLimit: 300000 }, { categoryId: 2, amountLimit: 0 }] });
+      expect(res.status).toBe(204);
+      const calls = fakeDb.callsMatching(/INSERT INTO budgets/);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].params).toEqual([[[H, 1, '2026-12', 300000], [H, 2, '2026-12', 0]]]);
+    });
+
+    it.each([
+      ['남의 카테고리가 섞임', [{ categoryId: 1, amountLimit: 1 }, { categoryId: 9, amountLimit: 1 }]],
+      ['같은 카테고리가 두 번', [{ categoryId: 1, amountLimit: 1 }, { categoryId: 1, amountLimit: 2 }]],
+      ['금액이 이상함', [{ categoryId: 1, amountLimit: '많이' }]],
+      ['비어 있음', []],
+    ])('%s → 400, 하나도 저장하지 않는다', async (_n, items) => {
+      expenseCats([1, 2]);
+      const res = await request(app).put(`${b}/bulk`).set(auth).send({ month: '2026-12', items });
+      expect(res.status).toBe(400);
+      expect(fakeDb.callsMatching(/INSERT INTO budgets/)).toHaveLength(0);
+    });
+  });
+
+  it('지난달 예산 가져오기는 이번 달에 이미 정한 카테고리를 건드리지 않는다', async () => {
+    fakeDb.on(/INSERT INTO budgets[\s\S]*FROM budgets prev/, ok({ affectedRows: 4 }));
+    const res = await request(app).post(`${b}/copy`).set(auth).send({ month: '2026-01' });
+    expect(res.body).toEqual({ from: '2025-12', copied: 4 });
+    const [copy] = fakeDb.callsMatching(/FROM budgets prev/);
+    expect(copy.sql).toMatch(/NOT EXISTS/);
+    expect(copy.params).toEqual(['2026-01', H, '2025-12', '2026-01']);
+  });
+
+  it('추천 예산: 지출이 있었던 달 수로 평균을 내고 올림한다', async () => {
+    fakeDb.on(/SUM\(amount\) AS total/, [
+      { categoryId: 1, total: '700000' }, // 2달 평균 350,000 → 350,000
+      { categoryId: 2, total: '61001' }, // 평균 30,500.5 → 30,501 → 31,000
+    ]);
+    fakeDb.on(/COUNT\(DISTINCT DATE_FORMAT/, [{ months: 2 }]);
+    fakeDb.on(/amount_limit AS amountLimit FROM budgets WHERE household_id = \? AND month = \?/, [
+      { categoryId: 1, amountLimit: 400000 },
+      { categoryId: 3, amountLimit: 50000 },
+    ]);
+    const res = await request(app).get(`${b}/suggestions?month=2026-02`).set(auth);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ month: '2026-02', previousMonth: '2026-01', basedOnMonths: 2 });
+    expect(res.body.suggestions).toEqual([
+      { categoryId: 1, previousLimit: 400000, average: 350000, suggested: 350000 },
+      { categoryId: 2, previousLimit: null, average: 30501, suggested: 31000 },
+      { categoryId: 3, previousLimit: 50000, average: 0, suggested: 0 },
+    ]);
+    // 이번 달 전 3개월: 2025-11-01 ~ 2026-02-01 (해를 넘김)
+    expect(fakeDb.callsMatching(/SUM\(amount\) AS total/)[0].params).toEqual([H, '2025-11-01', '2026-02-01']);
+  });
+
+  it('기록이 아예 없으면 0으로 나누지 않는다', async () => {
+    fakeDb.on(/SUM\(amount\) AS total/, []);
+    fakeDb.on(/COUNT\(DISTINCT DATE_FORMAT/, [{ months: 0 }]);
+    fakeDb.on(/amount_limit AS amountLimit FROM budgets WHERE household_id = \? AND month = \?/, []);
+    const res = await request(app).get(`${b}/suggestions?month=2026-02`).set(auth);
+    expect(res.body).toMatchObject({ basedOnMonths: 0, suggestions: [] });
+  });
+});

@@ -3,6 +3,7 @@ import { parseSplit } from '../src/utils/split.js';
 import { parsePaymentMethod } from '../src/utils/payment.js';
 import { extractTags } from '../src/utils/tags.js';
 import { monthRange, previousYearMonth } from '../src/utils/date.js';
+import { roundUpBudget } from '../src/utils/budget.js';
 import { signToken, verifyToken } from '../src/utils/jwt.js';
 
 describe('parseSplit (공동/개인 + 분담 비율 검증)', () => {
@@ -53,5 +54,19 @@ describe('JWT', () => {
   it('위조된 토큰은 거절', () => {
     const token = signToken({ userId: 7 });
     expect(() => verifyToken(token.slice(0, -2) + 'xx')).toThrow();
+  });
+});
+
+describe('roundUpBudget (추천 예산 올림)', () => {
+  it.each([
+    [0, 0],
+    [-5, 0],
+    [1, 1000],
+    [30_000, 30_000],
+    [99_001, 100_000],
+    [100_000, 100_000],
+    [231_467, 240_000],
+  ])('%d → %d', (input, expected) => {
+    expect(roundUpBudget(input)).toBe(expected);
   });
 });

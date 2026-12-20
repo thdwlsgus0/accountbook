@@ -883,14 +883,57 @@ form.card {
     border-bottom: none;
   }
 
-  span:first-child {
-    flex: 1;
-    font-weight: 600;
-  }
+  flex-wrap: wrap;
 
   input {
     width: 130px;
     padding: 0.4rem 0.6rem;
+  }
+}
+
+.budget-edit-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 7rem;
+
+  > span:first-child {
+    font-weight: 600;
+  }
+}
+
+button.budget-suggest {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  color: var(--color-primary);
+  border-style: dashed;
+}
+
+.budget-quick {
+  h3 {
+    margin: 0 0 0.6rem;
+  }
+
+  p {
+    margin: 0.5rem 0 0;
+  }
+}
+
+.budget-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+// 여러 개를 고쳤을 때 한 번에 저장하는 버튼. 긴 목록 아래에서도 보이게 화면 아래에 붙인다.
+.budget-save-all {
+  position: sticky;
+  bottom: 1rem;
+  display: flex;
+  justify-content: center;
+
+  button {
+    box-shadow: var(--shadow-md);
   }
 }
 
