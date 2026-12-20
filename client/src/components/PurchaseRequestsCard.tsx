@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, getErrorMessage } from '../api/client';
+import { api, DuplicateEntry, getDuplicates, getErrorMessage } from '../api/client';
+import DuplicateConfirm from './DuplicateConfirm';
 import { getOnce } from '../utils/prefetch';
 import { useAuth } from '../context/AuthContext';
 import { PurchaseRequest, PurchaseRequestStatus } from '../types';
@@ -29,6 +30,8 @@ export default function PurchaseRequestsCard({ householdId, refreshKey, onPurcha
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState('');
+  // "샀어요"를 눌렀는데 같은 날 같은 금액 지출이 이미 있을 때 (카드 문자로 먼저 넣어둔 경우 등)
+  const [pendingDuplicate, setPendingDuplicate] = useState<{ id: number; duplicates: DuplicateEntry[] } | null>(null);
 
   const load = useCallback(async () => {
     const data = await getOnce<{ requests: PurchaseRequest[] }>(`/households/${householdId}/purchase-requests`);
@@ -70,17 +73,29 @@ export default function PurchaseRequestsCard({ householdId, refreshKey, onPurcha
     run(r.id, () => api.post(`/households/${householdId}/purchase-requests/${r.id}/cancel`), '취소에 실패했습니다.');
   }
 
-  function purchase(r: PurchaseRequest) {
-    run(
-      r.id,
-      async () => {
-        await api.post(`/households/${householdId}/purchase-requests/${r.id}/purchase`, {
-          occurredOn: localDateString(),
-        });
-        onPurchased();
-      },
-      '구매 기록에 실패했습니다.'
-    );
+  // allowDuplicate: 중복 확인에서 "그래도 기록"을 눌렀을 때 true
+  async function purchase(r: PurchaseRequest, allowDuplicate = false) {
+    setError('');
+    setPendingDuplicate(null);
+    setBusyId(r.id);
+    try {
+      await api.post(`/households/${householdId}/purchase-requests/${r.id}/purchase`, {
+        occurredOn: localDateString(),
+        allowDuplicate,
+      });
+      onPurchased();
+      await load();
+    } catch (err) {
+      const duplicates = getDuplicates(err);
+      if (duplicates) {
+        setPendingDuplicate({ id: r.id, duplicates });
+      } else {
+        setError(getErrorMessage(err, '구매 기록에 실패했습니다.'));
+        load();
+      }
+    } finally {
+      setBusyId(null);
+    }
   }
 
   if (!user || requests.length === 0) return null;
@@ -139,12 +154,21 @@ export default function PurchaseRequestsCard({ householdId, refreshKey, onPurcha
                     <button type="button" disabled={busyId === r.id} onClick={() => cancel(r)}>
                       {r.status === 'approved' ? '안 살래요' : '요청 취소'}
                     </button>
-                    {r.status === 'approved' && (
+                    {r.status === 'approved' && pendingDuplicate?.id !== r.id && (
                       <button type="submit" disabled={busyId === r.id} onClick={() => purchase(r)}>
                         샀어요! 지출로 기록
                       </button>
                     )}
                   </div>
+                )}
+                {pendingDuplicate?.id === r.id && (
+                  <DuplicateConfirm
+                    amount={r.amount}
+                    duplicates={pendingDuplicate.duplicates}
+                    busy={busyId === r.id}
+                    onConfirm={() => purchase(r, true)}
+                    onCancel={() => setPendingDuplicate(null)}
+                  />
                 )}
               </li>
             );

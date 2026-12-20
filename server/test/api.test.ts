@@ -233,6 +233,7 @@ describe('"이거 사도 될까?" 요청', () => {
     fakeDb.on(/FROM purchase_requests\s+WHERE id = \? AND household_id = \? AND requester_id = \? AND status = 'approved'/, [
       { title: '에어팟', amount: 300000, categoryId: 6, splitType: 'shared', payerSharePercent: 50 },
     ]);
+    fakeDb.on(/t\.occurred_on = \? AND t\.amount = \?/, []);
     fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 88 }));
     fakeDb.on(/SET status = 'purchased'/, ok());
     const res = await request(app)
@@ -244,6 +245,42 @@ describe('"이거 사도 될까?" 요청', () => {
     const [insert] = fakeDb.callsMatching(/INSERT INTO transactions/);
     expect(insert.params).toContain(289000); // 실제 결제 금액으로 덮어씀
     expect(fakeDb.connection.commit).toHaveBeenCalled();
+  });
+
+  describe('"샀어요" 중복 확인', () => {
+    const approved = () =>
+      fakeDb.on(/FROM purchase_requests\s+WHERE id = \? AND household_id = \? AND requester_id = \? AND status = 'approved'/, [
+        { title: '에어팟', amount: 300000, categoryId: 6, splitType: 'shared', payerSharePercent: 50 },
+      ]);
+    const DUP = [{ id: 9, memo: '쿠팡', userName: '지수', categoryName: '쇼핑' }];
+
+    it('같은 날 같은 금액(바꾼 금액 기준) 지출이 있으면 409와 기존 내역, 요청은 승인 상태 그대로', async () => {
+      approved();
+      fakeDb.on(/t\.occurred_on = \? AND t\.amount = \?/, DUP);
+      const res = await request(app)
+        .post(`${base}/purchase-requests/4/purchase`)
+        .set(auth)
+        .send({ occurredOn: '2026-11-25', amount: 289000 });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('duplicate');
+      expect(res.body.duplicates).toEqual(DUP);
+      expect(fakeDb.callsMatching(/t\.occurred_on = \? AND t\.amount = \?/)[0].params).toEqual([H, '2026-11-25', 289000]);
+      expect(fakeDb.callsMatching(/INSERT INTO transactions|SET status = 'purchased'/)).toHaveLength(0);
+      expect(fakeDb.connection.rollback).toHaveBeenCalled();
+    });
+
+    it('"그래도 기록"(allowDuplicate)이면 확인 없이 기록한다', async () => {
+      approved();
+      fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 89 }));
+      fakeDb.on(/SET status = 'purchased'/, ok());
+      const res = await request(app)
+        .post(`${base}/purchase-requests/4/purchase`)
+        .set(auth)
+        .send({ occurredOn: '2026-11-25', allowDuplicate: true });
+      expect(res.status).toBe(201);
+      expect(fakeDb.callsMatching(/t\.occurred_on = \? AND t\.amount = \?/)).toHaveLength(0);
+      expect(fakeDb.callsMatching(/INSERT INTO transactions/)[0].params).toContain(300000);
+    });
   });
 
   it('승인 안 된 요청이면 409이고 아무것도 쓰지 않는다 (롤백)', async () => {

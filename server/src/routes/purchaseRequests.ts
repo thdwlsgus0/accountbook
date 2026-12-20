@@ -4,6 +4,7 @@ import { pool } from '../config/db.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { requireHouseholdMember } from '../middlewares/household.js';
 import { parseSplit, SplitType } from '../utils/split.js';
+import { findSameDayExpenses } from '../utils/duplicates.js';
 
 const router = Router({ mergeParams: true });
 router.use(requireAuth, requireHouseholdMember);
@@ -137,10 +138,15 @@ router.post('/:id/cancel', async (req: Request<{ id: string }>, res: Response) =
 
 // 승인받은 걸 실제로 샀을 때, 요청 내용 그대로 지출로 기록한다. 실제 결제 금액이 달라졌으면 amount로 덮어쓴다.
 // 날짜는 서버(UTC)가 아니라 사용자 기준 오늘을 클라이언트가 보낸다.
+// 산 뒤에 카드 문자 붙여넣기 등으로 이미 기록했을 수 있어서, 같은 날 같은 금액의 지출이 있으면 409로 알려주고
+// "그래도 기록"(allowDuplicate: true)을 눌러야 기록한다. 이때 요청은 승인 상태 그대로 남는다.
 router.post(
   '/:id/purchase',
-  async (req: Request<{ id: string }, {}, { occurredOn?: string; amount?: number }>, res: Response) => {
-    const { occurredOn, amount } = req.body;
+  async (
+    req: Request<{ id: string }, {}, { occurredOn?: string; amount?: number; allowDuplicate?: boolean }>,
+    res: Response
+  ) => {
+    const { occurredOn, amount, allowDuplicate } = req.body;
     if (!occurredOn || !DATE_PATTERN.test(occurredOn)) {
       return res.status(400).json({ error: { message: '날짜를 확인해주세요.' } });
     }
@@ -165,6 +171,18 @@ router.post(
         return res.status(409).json({ error: { message: '승인된 내 요청만 구매 기록할 수 있습니다.' } });
       }
 
+      const spent = amount ?? request.amount;
+      if (!allowDuplicate) {
+        const duplicates = await findSameDayExpenses(req.householdId!, occurredOn, spent);
+        if (duplicates.length > 0) {
+          await conn.rollback();
+          return res.status(409).json({
+            error: { message: '같은 날 같은 금액의 지출이 이미 있어요.', code: 'duplicate' },
+            duplicates,
+          });
+        }
+      }
+
       const [inserted] = await conn.query<ResultSetHeader>(
         `INSERT INTO transactions
            (household_id, user_id, category_id, type, amount, memo, occurred_on, split_type, payer_share_percent)
@@ -173,7 +191,7 @@ router.post(
           req.householdId,
           req.userId,
           request.categoryId,
-          amount ?? request.amount,
+          spent,
           request.title,
           occurredOn,
           request.splitType,
