@@ -158,6 +158,15 @@ const MIGRATIONS: Migration[] = [
       'UPDATE categories SET sort_order = id',
     ],
   },
+  {
+    // 한 결제를 여러 카테고리로 나눈 조각들을 묶는 값. 조각 하나하나는 보통 내역이라 통계·예산·정산이 그대로 맞는다.
+    name: 'column transactions.bundle_id',
+    isApplied: columnExists('transactions', 'bundle_id'),
+    statements: [
+      'ALTER TABLE transactions ADD COLUMN bundle_id CHAR(36) NULL',
+      'ALTER TABLE transactions ADD INDEX idx_household_bundle (household_id, bundle_id)',
+    ],
+  },
 ];
 
 async function runMigrations(): Promise<void> {

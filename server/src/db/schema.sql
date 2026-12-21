@@ -65,11 +65,15 @@ CREATE TABLE IF NOT EXISTS transactions (
   is_settled BOOLEAN NOT NULL DEFAULT FALSE,
   -- 결제수단 (카드/현금/네이버페이). 지출에만 쓰고, 수입이나 고르지 않은 건 NULL("미지정").
   payment_method ENUM('card', 'cash', 'naverpay') NULL,
+  -- 한 결제를 여러 카테고리로 나눴을 때, 나눠진 조각들이 같은 값(UUID)을 가진다. 안 나눈 내역은 NULL.
+  -- 조각마다 금액·카테고리만 다르고 나머지(날짜·낸 사람·분담·결제수단)는 같다.
+  bundle_id CHAR(36) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
-  INDEX idx_household_occurred (household_id, occurred_on)
+  INDEX idx_household_occurred (household_id, occurred_on),
+  INDEX idx_household_bundle (household_id, bundle_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 지출에 첨부하는 영수증 사진. 서버가 Vercel(서버리스)에서도 돌아서 로컬 디스크에 파일을 둘 수 없으므로

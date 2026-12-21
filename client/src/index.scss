@@ -668,6 +668,11 @@ form.card {
   color: var(--color-muted);
   vertical-align: middle;
 
+  &.bundle {
+    background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+    color: var(--color-primary);
+  }
+
   &.settled {
     background: var(--color-income-soft);
     color: var(--color-income);
@@ -732,6 +737,8 @@ form.card {
 .transaction-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.4rem;
 
   button {
@@ -3280,4 +3287,56 @@ button.danger {
 
 .category-add h3 {
   margin-top: 0;
+}
+
+// 한 결제를 여러 카테고리로 나누기
+.divide-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+
+  p {
+    margin: 0;
+  }
+}
+
+.divide-form-title {
+  font-weight: 600;
+}
+
+.divide-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+
+  select {
+    flex: 1;
+    min-width: 7rem;
+  }
+
+  input {
+    width: 130px;
+  }
+
+  button {
+    padding: 0.3rem 0.6rem;
+  }
+}
+
+.divide-remainder {
+  width: 130px;
+  font-weight: 700;
+
+  &.over {
+    color: var(--color-expense);
+  }
+}
+
+button.divide-add {
+  align-self: flex-start;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.85rem;
+  border-style: dashed;
 }

@@ -67,6 +67,8 @@ export interface Transaction {
   // 영수증 사진이 첨부돼 있는지. 사진 자체는 목록에 안 실리고, 볼 때 따로 받아온다.
   hasReceipt: boolean;
   paymentMethod: PaymentMethod | null;
+  // 한 결제를 여러 카테고리로 나눈 조각이면 같은 묶음끼리 같은 값. 안 나눈 내역은 null.
+  bundleId?: string | null;
 }
 
 export interface RecurringRule {

@@ -264,7 +264,7 @@ describe('"이거 사도 될까?" 요청', () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('duplicate');
       expect(res.body.duplicates).toEqual(DUP);
-      expect(fakeDb.callsMatching(/t\.occurred_on = \? AND t\.amount = \?/)[0].params).toEqual([H, '2026-11-25', 289000]);
+      expect(fakeDb.callsMatching(/t\.occurred_on = \? AND t\.amount = \?/)[0].params).toEqual([H, '2026-11-25', 289000, H, '2026-11-25', 289000]);
       expect(fakeDb.callsMatching(/INSERT INTO transactions|SET status = 'purchased'/)).toHaveLength(0);
       expect(fakeDb.connection.rollback).toHaveBeenCalled();
     });
@@ -550,7 +550,7 @@ describe('중복 기록 막기', () => {
     expect(res.body.error.code).toBe('duplicate');
     expect(res.body.duplicates).toEqual(DUP);
     expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
-    expect(fakeDb.callsMatching(/t\.amount = \?/)[0].params).toEqual([H, '2026-12-13', 12500]);
+    expect(fakeDb.callsMatching(/t\.amount = \?/)[0].params).toEqual([H, '2026-12-13', 12500, H, '2026-12-13', 12500]);
   });
 
   it('"그래도 기록"(allowDuplicate)이면 확인 없이 저장한다', async () => {
@@ -944,5 +944,145 @@ describe('예산 쉽게 잡기', () => {
     fakeDb.on(/amount_limit AS amountLimit FROM budgets WHERE household_id = \? AND month = \?/, []);
     const res = await request(app).get(`${b}/suggestions?month=2026-02`).set(auth);
     expect(res.body).toMatchObject({ basedOnMonths: 0, suggestions: [] });
+  });
+});
+
+describe('한 결제를 여러 카테고리로 나누기', () => {
+  const ORIGINAL = {
+    id: 50,
+    user_id: 11,
+    type: 'expense',
+    amount: 50000,
+    memo: '이마트',
+    occurred_on: '2026-12-20',
+    split_type: 'shared',
+    payer_share_percent: 60,
+    is_settled: 0,
+    payment_method: 'card',
+    bundle_id: null as string | null,
+  };
+  const original = (row: object | null = ORIGINAL) =>
+    fakeDb.on(/FROM transactions WHERE id = \? AND household_id = \? FOR UPDATE/, row ? [row] : []);
+  const categoriesOk = (ids: number[]) =>
+    fakeDb.on(/FROM categories WHERE household_id = \? AND type = 'expense' AND id IN/, ids.map((id) => ({ id })));
+  const divide = (parts: unknown) => request(app).post(`${base}/transactions/50/divide`).set(auth).send({ parts });
+
+  it('원래 내역을 첫 조각으로 바꾸고, 나머지는 같은 날짜·낸 사람·분담·결제수단으로 만든다', async () => {
+    categoriesOk([1, 2]);
+    original();
+    fakeDb.on(/UPDATE transactions SET category_id = \?, amount = \?, bundle_id = \?/, ok());
+    fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 51 }));
+    const res = await divide([
+      { categoryId: 1, amount: 30000 },
+      { categoryId: 2, amount: 15000 },
+      { categoryId: null, amount: 5000 },
+    ]);
+    expect(res.status).toBe(201);
+    const bundleId = res.body.bundleId;
+    expect(bundleId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(fakeDb.callsMatching(/UPDATE transactions SET category_id/)[0].params).toEqual([1, 30000, bundleId, 50]);
+    const [insert] = fakeDb.callsMatching(/INSERT INTO transactions/);
+    expect(insert.params).toEqual([
+      [
+        [H, 11, 2, 'expense', 15000, '이마트', '2026-12-20', 'shared', 60, 0, 'card', bundleId],
+        [H, 11, null, 'expense', 5000, '이마트', '2026-12-20', 'shared', 60, 0, 'card', bundleId],
+      ],
+    ]);
+    expect(fakeDb.connection.commit).toHaveBeenCalled();
+  });
+
+  it('이미 나눈 조각을 또 나누면 같은 묶음에 넣는다', async () => {
+    original({ ...ORIGINAL, bundle_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+    fakeDb.on(/UPDATE transactions SET category_id/, ok());
+    fakeDb.on(/INSERT INTO transactions/, ok());
+    const res = await divide([{ amount: 25000 }, { amount: 25000 }]);
+    expect(res.body.bundleId).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    // 카테고리를 하나도 안 골랐으면 카테고리 확인 쿼리도 없다
+    expect(fakeDb.callsMatching(/FROM categories/)).toHaveLength(0);
+  });
+
+  it('합계가 원래 금액과 다르면 400, 아무것도 바꾸지 않는다', async () => {
+    original();
+    const res = await divide([{ amount: 30000 }, { amount: 10000 }]);
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toContain('40,000원');
+    expect(fakeDb.callsMatching(/UPDATE transactions|INSERT INTO transactions/)).toHaveLength(0);
+    expect(fakeDb.connection.rollback).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['한 조각뿐', [{ amount: 50000 }]],
+    ['0원 조각', [{ amount: 50000 }, { amount: 0 }]],
+    ['소수 금액', [{ amount: 49999.5 }, { amount: 0.5 }]],
+    ['11조각', Array.from({ length: 11 }, () => ({ amount: 1 }))],
+  ])('%s → 400', async (_n, parts) => {
+    const res = await divide(parts);
+    expect(res.status).toBe(400);
+  });
+
+  it('다른 가계부나 수입 카테고리가 섞이면 400', async () => {
+    categoriesOk([1]);
+    const res = await divide([
+      { categoryId: 1, amount: 25000 },
+      { categoryId: 99, amount: 25000 },
+    ]);
+    expect(res.status).toBe(400);
+    expect(fakeDb.callsMatching(/FOR UPDATE/)).toHaveLength(0);
+  });
+
+  it('수입은 나눌 수 없다', async () => {
+    original({ ...ORIGINAL, type: 'income' });
+    const res = await divide([{ amount: 25000 }, { amount: 25000 }]);
+    expect(res.status).toBe(400);
+  });
+
+  it('없는 내역이면 404', async () => {
+    original(null);
+    const res = await divide([{ amount: 25000 }, { amount: 25000 }]);
+    expect(res.status).toBe(404);
+  });
+
+  describe('합치기 (나누기 되돌리기)', () => {
+    const merge = () => request(app).post(`${base}/transactions/50/merge`).set(auth);
+    const target = (bundle: string | null) =>
+      fakeDb.on(/SELECT id, bundle_id FROM transactions WHERE id = \?/, [{ id: 50, bundle_id: bundle }]);
+    const pieces = () =>
+      fakeDb.on(/WHERE household_id = \? AND bundle_id = \? FOR UPDATE/, [
+        { id: 50, amount: 30000 },
+        { id: 51, amount: 15000 },
+        { id: 52, amount: 5000 },
+      ]);
+
+    it('조각들을 이 내역 하나로 합치고 나머지를 지운다', async () => {
+      target('b1');
+      pieces();
+      fakeDb.on(/FROM transaction_receipts WHERE transaction_id IN/, [{ id: 50 }]);
+      fakeDb.on(/DELETE FROM transactions WHERE id IN/, ok({ affectedRows: 2 }));
+      fakeDb.on(/UPDATE transactions SET amount = \?, bundle_id = NULL/, ok());
+      const res = await merge();
+      expect(res.body).toEqual({ amount: 50000, merged: 2 });
+      expect(fakeDb.callsMatching(/DELETE FROM transactions WHERE id IN/)[0].params).toEqual([[51, 52], H]);
+      expect(fakeDb.callsMatching(/bundle_id = NULL/)[0].params).toEqual([50000, 50]);
+      // 이 내역에 영수증이 이미 있으면 옮기지 않는다
+      expect(fakeDb.callsMatching(/UPDATE transaction_receipts/)).toHaveLength(0);
+    });
+
+    it('이 내역엔 영수증이 없고 다른 조각에 있으면 옮겨온다', async () => {
+      target('b1');
+      pieces();
+      fakeDb.on(/FROM transaction_receipts WHERE transaction_id IN/, [{ id: 52 }]);
+      fakeDb.on(/UPDATE transaction_receipts SET transaction_id/, ok());
+      fakeDb.on(/DELETE FROM transactions WHERE id IN/, ok());
+      fakeDb.on(/bundle_id = NULL/, ok());
+      await merge();
+      expect(fakeDb.callsMatching(/UPDATE transaction_receipts/)[0].params).toEqual([50, 52]);
+    });
+
+    it('나눈 결제가 아니면 404', async () => {
+      target(null);
+      const res = await merge();
+      expect(res.status).toBe(404);
+      expect(fakeDb.callsMatching(/DELETE FROM transactions/)).toHaveLength(0);
+    });
   });
 });

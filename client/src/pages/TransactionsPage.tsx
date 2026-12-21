@@ -15,6 +15,7 @@ import { computeBalances, computeTransfers } from '../utils/settlement';
 import SettlementTransfers from '../components/SettlementTransfers';
 import { deleteReceipt, uploadReceipt } from '../utils/receipt';
 import MemoText from '../components/MemoText';
+import DivideForm from '../components/DivideForm';
 import StatementImport from '../components/StatementImport';
 import { useToast } from '../context/ToastContext';
 import TransactionSearch, {
@@ -63,6 +64,8 @@ export default function TransactionsPage() {
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState('');
+  // 여러 카테고리로 나누는 중인 내역
+  const [dividingId, setDividingId] = useState<number | null>(null);
 
   // "더치페이" — 공동 지출 중 고른 건들만 바로 정산 완료로 표시하는 모드.
   const [dutchMode, setDutchMode] = useState(false);
@@ -161,6 +164,7 @@ export default function TransactionsPage() {
   const visible = searchActive ? (search?.transactions ?? []) : transactions;
 
   function startEdit(t: Transaction) {
+    setDividingId(null);
     setEditingId(t.id);
     setEditForm({
       type: t.type,
@@ -200,6 +204,24 @@ export default function TransactionsPage() {
       setEditError(getErrorMessage(err, '저장에 실패했습니다.'));
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  function startDivide(t: Transaction) {
+    setEditingId(null);
+    setDividingId(t.id);
+  }
+
+  // 나눈 조각들을 이 내역 하나로 되돌린다.
+  async function handleMerge(t: Transaction) {
+    if (!currentId) return;
+    if (!confirm('나눈 조각들을 이 내역 하나로 합칠까요? 카테고리는 이 내역의 것으로 남아요.')) return;
+    try {
+      const res = await api.post<{ amount: number }>(`/households/${currentId}/transactions/${t.id}/merge`);
+      refresh();
+      showToast(`${formatCurrency(res.data.amount)} 한 건으로 합쳤어요`);
+    } catch (err) {
+      showToast(getErrorMessage(err, '합치지 못했어요.'), { tone: 'error' });
     }
   }
 
@@ -357,7 +379,19 @@ export default function TransactionsPage() {
           const selectable = dutchMode && t.type === 'expense' && t.splitType === 'shared' && !t.isSettled;
           return (
             <li key={t.id} className={`transaction-item ${t.type}`}>
-              {editingId === t.id && editForm ? (
+              {dividingId === t.id && currentId ? (
+                <DivideForm
+                  householdId={currentId}
+                  transaction={t}
+                  categories={categories.filter((c) => c.type === 'expense')}
+                  onCancel={() => setDividingId(null)}
+                  onDone={(n) => {
+                    setDividingId(null);
+                    refresh();
+                    showToast(`${n}개 카테고리로 나눴어요`);
+                  }}
+                />
+              ) : editingId === t.id && editForm ? (
                 <div className="edit-row">
                   <div className="form-row">
                     <select
@@ -465,6 +499,11 @@ export default function TransactionsPage() {
                           <span className="split-badge">{splitBadgeLabel(t.splitType, t.payerSharePercent)}</span>
                         )}
                         {t.isSettled && <span className="split-badge settled">정산됨</span>}
+                        {t.bundleId && (
+                          <span className="split-badge bundle" title="한 결제를 여러 카테고리로 나눈 조각이에요">
+                            나눈 결제
+                          </span>
+                        )}
                         {t.hasReceipt && <ReceiptButton transactionId={t.id} />}
                       </p>
                       <p className="muted small">
@@ -481,6 +520,8 @@ export default function TransactionsPage() {
                     {!dutchMode && (
                       <>
                         <button onClick={() => startEdit(t)}>수정</button>
+                        {t.type === 'expense' && <button onClick={() => startDivide(t)}>나누기</button>}
+                        {t.bundleId && <button onClick={() => handleMerge(t)}>합치기</button>}
                         <button onClick={() => handleDelete(t.id)}>삭제</button>
                       </>
                     )}

@@ -14,16 +14,22 @@ export interface DuplicateRow extends RowDataPacket {
 
 // 직접 기록할 때: 같은 날 같은 금액의 지출이 이미 있는지. 같은 날 커피를 두 번 사는 것처럼 진짜 두 건일 수도
 // 있어서 막지는 않고, 서버가 409로 알려주면 화면에서 "그래도 기록할지" 묻는다.
+// 여러 카테고리로 나눈 결제는 조각 합계로도 비교한다 (마트 5만원을 3만+2만으로 나눈 뒤 카드 문자 5만원을 또 넣는 경우).
 export async function findSameDayExpenses(householdId: number, occurredOn: string, amount: number) {
   const [rows] = await pool.query<DuplicateRow[]>(
     `SELECT t.id, t.memo, u.name AS userName, c.name AS categoryName
      FROM transactions t
      JOIN users u ON u.id = t.user_id
      LEFT JOIN categories c ON c.id = t.category_id
-     WHERE t.household_id = ? AND t.type = 'expense' AND t.occurred_on = ? AND t.amount = ?
+     WHERE t.household_id = ? AND t.type = 'expense'
+       AND ((t.occurred_on = ? AND t.amount = ?) OR t.bundle_id IN (
+         SELECT b.bundle_id FROM transactions b
+         WHERE b.household_id = ? AND b.occurred_on = ? AND b.bundle_id IS NOT NULL
+         GROUP BY b.bundle_id HAVING SUM(b.amount) = ?
+       ))
      ORDER BY t.id DESC
      LIMIT 5`,
-    [householdId, occurredOn, amount]
+    [householdId, occurredOn, amount, householdId, occurredOn, amount]
   );
   return rows;
 }

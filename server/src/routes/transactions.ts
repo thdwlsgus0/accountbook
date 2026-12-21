@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import express, { Request, Response, Router } from 'express';
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { pool } from '../config/db.js';
@@ -29,6 +30,7 @@ interface TransactionRow extends RowDataPacket {
   isSettled: boolean;
   hasReceipt: boolean;
   paymentMethod: PaymentMethod | null;
+  bundleId: string | null;
 }
 
 interface ReceiptRow extends RowDataPacket {
@@ -70,7 +72,7 @@ const LIST_COLUMNS = `t.id, t.type, t.amount, t.memo, t.occurred_on AS occurredO
             t.category_id AS categoryId, c.name AS categoryName, c.color AS categoryColor,
             t.user_id AS userId, u.name AS userName,
             t.split_type AS splitType, t.payer_share_percent AS payerSharePercent,
-            t.is_settled AS isSettled, t.payment_method AS paymentMethod,
+            t.is_settled AS isSettled, t.payment_method AS paymentMethod, t.bundle_id AS bundleId,
             EXISTS(SELECT 1 FROM transaction_receipts r WHERE r.transaction_id = t.id) AS hasReceipt`;
 const LIST_FROM = `FROM transactions t
      LEFT JOIN categories c ON c.id = t.category_id
@@ -514,6 +516,143 @@ router.delete('/:id/receipt', async (req: Request<{ id: string }>, res: Response
     [req.params.id, req.householdId]
   );
   res.status(204).end();
+});
+
+// 한 결제를 여러 카테고리로 나누기. 예: 마트 5만원 → 식비 3만원 + 생활용품 2만원.
+// 원래 내역이 첫 조각이 되고(영수증도 그대로), 나머지 조각은 날짜·낸 사람·메모·분담·결제수단·정산 여부를 그대로
+// 복사한 새 내역으로 만든다. 조각 합계는 원래 금액과 같아야 한다. 이미 나눈 조각을 또 나누면 같은 묶음에 들어간다.
+// 조각 하나하나가 보통 내역이라 카테고리 통계·예산·정산은 따로 손대지 않아도 맞는다.
+const MAX_PARTS = 10;
+
+router.post('/:id/divide', async (req: Request<{ id: string }, {}, { parts?: unknown }>, res: Response) => {
+  const parts = req.body.parts as Array<{ categoryId?: unknown; amount?: unknown }> | undefined;
+  if (
+    !Array.isArray(parts) ||
+    parts.length < 2 ||
+    parts.length > MAX_PARTS ||
+    !parts.every((p) => Number.isInteger(p?.amount) && (p.amount as number) > 0)
+  ) {
+    return res.status(400).json({ error: { message: `2~${MAX_PARTS}개로, 금액은 0보다 크게 나눠주세요.` } });
+  }
+  const categoryIds = parts.map((p) => (p.categoryId == null || p.categoryId === '' ? null : Number(p.categoryId)));
+  const wanted = [...new Set(categoryIds.filter((id): id is number => id !== null))];
+  if (wanted.length > 0) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      "SELECT id FROM categories WHERE household_id = ? AND type = 'expense' AND id IN (?)",
+      [req.householdId, wanted]
+    );
+    if (rows.length !== wanted.length) {
+      return res.status(400).json({ error: { message: '이 가계부의 지출 카테고리만 고를 수 있어요.' } });
+    }
+  }
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[original]] = await conn.query<RowDataPacket[]>(
+      `SELECT id, user_id, type, amount, memo, occurred_on, split_type, payer_share_percent, is_settled,
+              payment_method, bundle_id
+       FROM transactions WHERE id = ? AND household_id = ? FOR UPDATE`,
+      [req.params.id, req.householdId]
+    );
+    if (!original) {
+      await conn.rollback();
+      return res.status(404).json({ error: { message: '거래 내역을 찾을 수 없습니다.' } });
+    }
+    if (original.type !== 'expense') {
+      await conn.rollback();
+      return res.status(400).json({ error: { message: '지출만 나눌 수 있어요.' } });
+    }
+    const total = parts.reduce((sum, p) => sum + (p.amount as number), 0);
+    if (total !== Number(original.amount)) {
+      await conn.rollback();
+      return res.status(400).json({
+        error: { message: `나눈 금액의 합(${total.toLocaleString('ko-KR')}원)이 원래 금액과 달라요.` },
+      });
+    }
+
+    const bundleId: string = original.bundle_id ?? randomUUID();
+    await conn.query('UPDATE transactions SET category_id = ?, amount = ?, bundle_id = ? WHERE id = ?', [
+      categoryIds[0],
+      parts[0].amount,
+      bundleId,
+      original.id,
+    ]);
+    await conn.query(
+      `INSERT INTO transactions
+         (household_id, user_id, category_id, type, amount, memo, occurred_on, split_type, payer_share_percent,
+          is_settled, payment_method, bundle_id)
+       VALUES ?`,
+      [
+        parts.slice(1).map((p, i) => [
+          req.householdId,
+          original.user_id,
+          categoryIds[i + 1],
+          'expense',
+          p.amount,
+          original.memo,
+          original.occurred_on,
+          original.split_type,
+          original.payer_share_percent,
+          original.is_settled,
+          original.payment_method,
+          bundleId,
+        ]),
+      ]
+    );
+    await conn.commit();
+    res.status(201).json({ bundleId });
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+});
+
+// 나누기 되돌리기: 같은 묶음의 조각들을 이 내역 하나로 합친다 (금액은 합계, 카테고리는 이 내역 것).
+// 이 내역에 영수증이 없고 다른 조각에 있으면, 조각과 함께 지워지지 않게 이 내역으로 옮겨온다.
+router.post('/:id/merge', async (req: Request<{ id: string }>, res: Response) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[target]] = await conn.query<RowDataPacket[]>(
+      'SELECT id, bundle_id FROM transactions WHERE id = ? AND household_id = ? FOR UPDATE',
+      [req.params.id, req.householdId]
+    );
+    if (!target?.bundle_id) {
+      await conn.rollback();
+      return res.status(404).json({ error: { message: '나눈 결제를 찾을 수 없습니다.' } });
+    }
+    const [pieces] = await conn.query<RowDataPacket[]>(
+      'SELECT id, amount FROM transactions WHERE household_id = ? AND bundle_id = ? FOR UPDATE',
+      [req.householdId, target.bundle_id]
+    );
+    const total = pieces.reduce((sum, p) => sum + Number(p.amount), 0);
+    const others = pieces.map((p) => Number(p.id)).filter((id) => id !== Number(target.id));
+    if (others.length > 0) {
+      const [receipts] = await conn.query<RowDataPacket[]>(
+        'SELECT transaction_id AS id FROM transaction_receipts WHERE transaction_id IN (?)',
+        [[target.id, ...others]]
+      );
+      const withReceipt = receipts.map((r) => Number(r.id));
+      if (!withReceipt.includes(Number(target.id)) && withReceipt.length > 0) {
+        await conn.query('UPDATE transaction_receipts SET transaction_id = ? WHERE transaction_id = ?', [
+          target.id,
+          withReceipt[0],
+        ]);
+      }
+      await conn.query('DELETE FROM transactions WHERE id IN (?) AND household_id = ?', [others, req.householdId]);
+    }
+    await conn.query('UPDATE transactions SET amount = ?, bundle_id = NULL WHERE id = ?', [total, target.id]);
+    await conn.commit();
+    res.json({ amount: total, merged: others.length });
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 });
 
 router.delete('/:id', async (req: Request<{ id: string }>, res: Response) => {
