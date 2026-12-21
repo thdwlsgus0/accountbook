@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import express, { Request, Response, Router } from 'express';
 import { ResultSetHeader, RowDataPacket } from 'mysql2';
+import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/db.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { requireHouseholdMember } from '../middlewares/household.js';
@@ -31,6 +32,8 @@ interface TransactionRow extends RowDataPacket {
   hasReceipt: boolean;
   paymentMethod: PaymentMethod | null;
   bundleId: string | null;
+  refundOf: number | null;
+  refundedAmount: number | string;
 }
 
 interface ReceiptRow extends RowDataPacket {
@@ -73,7 +76,16 @@ const LIST_COLUMNS = `t.id, t.type, t.amount, t.memo, t.occurred_on AS occurredO
             t.user_id AS userId, u.name AS userName,
             t.split_type AS splitType, t.payer_share_percent AS payerSharePercent,
             t.is_settled AS isSettled, t.payment_method AS paymentMethod, t.bundle_id AS bundleId,
+            t.refund_of AS refundOf,
+            (SELECT COALESCE(-SUM(rf.amount), 0) FROM transactions rf WHERE rf.refund_of = t.id) AS refundedAmount,
             EXISTS(SELECT 1 FROM transaction_receipts r WHERE r.transaction_id = t.id) AS hasReceipt`;
+// MySQL은 EXISTS/SUM 결과를 0/1 숫자나 문자열로 돌려주므로 프론트 타입에 맞게 바꿔준다.
+const toListItem = (r: TransactionRow) => ({
+  ...r,
+  hasReceipt: !!r.hasReceipt,
+  refundedAmount: Number(r.refundedAmount),
+});
+
 const LIST_FROM = `FROM transactions t
      LEFT JOIN categories c ON c.id = t.category_id
      JOIN users u ON u.id = t.user_id`;
@@ -91,7 +103,7 @@ router.get('/', async (req: Request, res: Response) => {
     [req.householdId, start, end]
   );
   // MySQL은 EXISTS 결과를 0/1 숫자로 돌려주므로 프론트 타입에 맞게 boolean으로 바꿔준다.
-  res.json({ transactions: rows.map((r) => ({ ...r, hasReceipt: !!r.hasReceipt })) });
+  res.json({ transactions: rows.map(toListItem) });
 });
 
 // 엑셀에서 바로 열어볼 수 있는 CSV로 내보낸다. month를 주면 그 달만, 안 주면 전체 내역(백업용).
@@ -238,7 +250,7 @@ router.get('/search', async (req: Request, res: Response) => {
   const matched = tag ? rows.filter((r) => extractTags(r.memo).includes(tag)) : rows;
 
   res.json({
-    transactions: matched.slice(0, SEARCH_LIMIT).map((r) => ({ ...r, hasReceipt: !!r.hasReceipt })),
+    transactions: matched.slice(0, SEARCH_LIMIT).map(toListItem),
     count: matched.length,
     expense: matched.filter((r) => r.type === 'expense').reduce((sum, r) => sum + r.amount, 0),
     income: matched.filter((r) => r.type === 'income').reduce((sum, r) => sum + r.amount, 0),
@@ -247,6 +259,27 @@ router.get('/search', async (req: Request, res: Response) => {
 });
 
 // 이 가계부에서 쓴 #태그 목록과 태그별 건수·지출 합계. 많이 쓴 순.
+// 카드 "승인 취소" 문자를 붙여넣었을 때, 어떤 지출의 취소인지 후보를 찾는다.
+// 취소 문자 날짜 기준 지난 90일 안의, 같은 금액이고 아직 환불 안 된 지출. 최근 것부터.
+router.get('/refund-candidates', async (req: Request, res: Response) => {
+  const amount = Number(req.query.amount);
+  const date = typeof req.query.date === 'string' && DATE_ONLY.test(req.query.date) ? req.query.date : null;
+  if (!Number.isInteger(amount) || amount <= 0 || !date) {
+    return res.status(400).json({ error: { message: '금액과 날짜를 확인해주세요.' } });
+  }
+  const [rows] = await pool.query<TransactionRow[]>(
+    `SELECT ${LIST_COLUMNS}
+     ${LIST_FROM}
+     WHERE t.household_id = ? AND t.type = 'expense' AND t.refund_of IS NULL AND t.amount = ?
+       AND t.occurred_on BETWEEN DATE_SUB(?, INTERVAL 90 DAY) AND ?
+       AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of = t.id)
+     ORDER BY t.occurred_on DESC, t.id DESC
+     LIMIT 5`,
+    [req.householdId, amount, date, date]
+  );
+  res.json({ transactions: rows.map(toListItem) });
+});
+
 router.get('/tags', async (req: Request, res: Response) => {
   const [rows] = await pool.query<(RowDataPacket & { memo: string; type: string; amount: number })[]>(
     `SELECT memo, type, amount FROM transactions WHERE household_id = ? AND memo LIKE '%#%'`,
@@ -441,7 +474,7 @@ router.put('/:id', async (req: Request<{ id: string }, {}, TransactionBody>, res
     `UPDATE transactions
      SET type = ?, amount = ?, category_id = ?, memo = ?, occurred_on = ?, split_type = ?, payer_share_percent = ?,
          payment_method = ?
-     WHERE id = ? AND household_id = ?`,
+     WHERE id = ? AND household_id = ? AND refund_of IS NULL`,
     [
       type,
       amount,
@@ -518,6 +551,93 @@ router.delete('/:id/receipt', async (req: Request<{ id: string }>, res: Response
   res.status(204).end();
 });
 
+// ── 환불·취소 ─────────────────────────────────────────────
+// 환불은 원래 지출에 연결된 "음수 금액 지출"로 기록한다 (refund_of = 원래 지출 id).
+// 카테고리·낸 사람·분담 방식·결제수단을 원래 지출에서 그대로 가져오므로, 카테고리 합계·예산·정산·리포트가
+// 쿼리를 바꾸지 않아도 알아서 "원래 금액 - 환불"로 맞는다. 정산: 낸 사람이 돌려받은 만큼, 각자 몫도 같은 비율로 줄어든다.
+// 정산 완료(더치페이) 표시는 물려받지 않는다: 이미 나눠 낸 지출이 환불되면 그 몫을 다시 돌려줘야 해서 이번 달 정산에 잡혀야 한다.
+
+// 이 지출에서 아직 환불할 수 있는 금액 (원래 금액 - 지금까지 환불한 합계)
+async function refundable(conn: PoolConnection, id: number): Promise<number> {
+  const [[row]] = await conn.query<RowDataPacket[]>(
+    'SELECT COALESCE(-SUM(amount), 0) AS refunded FROM transactions WHERE refund_of = ?',
+    [id]
+  );
+  return Number(row.refunded);
+}
+
+router.post(
+  '/:id/refund',
+  async (req: Request<{ id: string }, {}, { amount?: unknown; occurredOn?: unknown; memo?: unknown }>, res: Response) => {
+    const { amount, occurredOn } = req.body;
+    if (!Number.isInteger(amount) || (amount as number) <= 0) {
+      return res.status(400).json({ error: { message: '환불 금액을 확인해주세요.' } });
+    }
+    if (typeof occurredOn !== 'string' || !DATE_ONLY.test(occurredOn)) {
+      return res.status(400).json({ error: { message: '환불 날짜를 확인해주세요.' } });
+    }
+    const note = typeof req.body.memo === 'string' ? req.body.memo.trim() : '';
+    if (note.length > 200) {
+      return res.status(400).json({ error: { message: '메모는 200자 이내로 적어주세요.' } });
+    }
+
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [[original]] = await conn.query<RowDataPacket[]>(
+        `SELECT t.id, t.user_id, t.type, t.amount, t.memo, t.category_id, t.split_type, t.payer_share_percent,
+                t.payment_method, t.refund_of, c.name AS categoryName
+         FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+         WHERE t.id = ? AND t.household_id = ? FOR UPDATE`,
+        [req.params.id, req.householdId]
+      );
+      if (!original) {
+        await conn.rollback();
+        return res.status(404).json({ error: { message: '거래 내역을 찾을 수 없습니다.' } });
+      }
+      if (original.type !== 'expense' || original.refund_of !== null || Number(original.amount) <= 0) {
+        await conn.rollback();
+        return res.status(400).json({ error: { message: '지출만 환불로 기록할 수 있어요.' } });
+      }
+      const left = Number(original.amount) - (await refundable(conn, original.id));
+      if ((amount as number) > left) {
+        await conn.rollback();
+        return res.status(400).json({
+          error: { message: `환불할 수 있는 금액은 최대 ${left.toLocaleString('ko-KR')}원이에요.` },
+        });
+      }
+
+      const label = original.memo || original.categoryName || '지출';
+      const memo = note || `환불: ${label}`.slice(0, 255);
+      const [inserted] = await conn.query<ResultSetHeader>(
+        `INSERT INTO transactions
+           (household_id, user_id, category_id, type, amount, memo, occurred_on, split_type, payer_share_percent,
+            payment_method, refund_of)
+         VALUES (?, ?, ?, 'expense', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          req.householdId,
+          original.user_id,
+          original.category_id,
+          -(amount as number),
+          memo,
+          occurredOn,
+          original.split_type,
+          original.payer_share_percent,
+          original.payment_method,
+          original.id,
+        ]
+      );
+      await conn.commit();
+      res.status(201).json({ id: inserted.insertId, refundable: left - (amount as number) });
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+);
+
 // 한 결제를 여러 카테고리로 나누기. 예: 마트 5만원 → 식비 3만원 + 생활용품 2만원.
 // 원래 내역이 첫 조각이 되고(영수증도 그대로), 나머지 조각은 날짜·낸 사람·메모·분담·결제수단·정산 여부를 그대로
 // 복사한 새 내역으로 만든다. 조각 합계는 원래 금액과 같아야 한다. 이미 나눈 조각을 또 나누면 같은 묶음에 들어간다.
@@ -551,7 +671,7 @@ router.post('/:id/divide', async (req: Request<{ id: string }, {}, { parts?: unk
     await conn.beginTransaction();
     const [[original]] = await conn.query<RowDataPacket[]>(
       `SELECT id, user_id, type, amount, memo, occurred_on, split_type, payer_share_percent, is_settled,
-              payment_method, bundle_id
+              payment_method, bundle_id, refund_of
        FROM transactions WHERE id = ? AND household_id = ? FOR UPDATE`,
       [req.params.id, req.householdId]
     );
@@ -559,9 +679,9 @@ router.post('/:id/divide', async (req: Request<{ id: string }, {}, { parts?: unk
       await conn.rollback();
       return res.status(404).json({ error: { message: '거래 내역을 찾을 수 없습니다.' } });
     }
-    if (original.type !== 'expense') {
+    if (original.type !== 'expense' || original.refund_of !== null) {
       await conn.rollback();
-      return res.status(400).json({ error: { message: '지출만 나눌 수 있어요.' } });
+      return res.status(400).json({ error: { message: '지출만 나눌 수 있어요. (환불 기록은 나눌 수 없어요)' } });
     }
     const total = parts.reduce((sum, p) => sum + (p.amount as number), 0);
     if (total !== Number(original.amount)) {
@@ -655,8 +775,10 @@ router.post('/:id/merge', async (req: Request<{ id: string }>, res: Response) =>
   }
 });
 
+// 지출을 지우면 그 지출의 환불 기록도 같이 지운다 (원래 지출 없이 환불만 남으면 합계가 마이너스가 된다).
 router.delete('/:id', async (req: Request<{ id: string }>, res: Response) => {
-  await pool.query('DELETE FROM transactions WHERE id = ? AND household_id = ?', [
+  await pool.query('DELETE FROM transactions WHERE (id = ? OR refund_of = ?) AND household_id = ?', [
+    req.params.id,
     req.params.id,
     req.householdId,
   ]);

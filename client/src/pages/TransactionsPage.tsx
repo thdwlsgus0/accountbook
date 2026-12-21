@@ -9,13 +9,14 @@ import PaymentMethodPicker from '../components/PaymentMethodPicker';
 import { paymentMethodLabel } from '../utils/payment';
 import Spinner from '../components/Spinner';
 import { Category, HouseholdDetail, PaymentMethod, SplitType, Transaction, TransactionType } from '../types';
-import { formatCurrency, splitBadgeLabel } from '../utils/format';
+import { amountClass, formatCurrency, signedAmount, splitBadgeLabel } from '../utils/format';
 import { triggerDownload } from '../utils/download';
 import { computeBalances, computeTransfers } from '../utils/settlement';
 import SettlementTransfers from '../components/SettlementTransfers';
 import { deleteReceipt, uploadReceipt } from '../utils/receipt';
 import MemoText from '../components/MemoText';
 import DivideForm from '../components/DivideForm';
+import RefundForm from '../components/RefundForm';
 import StatementImport from '../components/StatementImport';
 import { useToast } from '../context/ToastContext';
 import TransactionSearch, {
@@ -66,6 +67,8 @@ export default function TransactionsPage() {
   const [editError, setEditError] = useState('');
   // 여러 카테고리로 나누는 중인 내역
   const [dividingId, setDividingId] = useState<number | null>(null);
+  // 환불을 기록하는 중인 지출
+  const [refundingId, setRefundingId] = useState<number | null>(null);
 
   // "더치페이" — 공동 지출 중 고른 건들만 바로 정산 완료로 표시하는 모드.
   const [dutchMode, setDutchMode] = useState(false);
@@ -165,6 +168,7 @@ export default function TransactionsPage() {
 
   function startEdit(t: Transaction) {
     setDividingId(null);
+    setRefundingId(null);
     setEditingId(t.id);
     setEditForm({
       type: t.type,
@@ -209,7 +213,14 @@ export default function TransactionsPage() {
 
   function startDivide(t: Transaction) {
     setEditingId(null);
+    setRefundingId(null);
     setDividingId(t.id);
+  }
+
+  function startRefund(t: Transaction) {
+    setEditingId(null);
+    setDividingId(null);
+    setRefundingId(t.id);
   }
 
   // 나눈 조각들을 이 내역 하나로 되돌린다.
@@ -225,9 +236,14 @@ export default function TransactionsPage() {
     }
   }
 
-  async function handleDelete(id: number) {
-    if (!currentId || !confirm('이 내역을 삭제할까요?')) return;
-    await api.delete(`/households/${currentId}/transactions/${id}`);
+  async function handleDelete(t: Transaction) {
+    const message = t.refundedAmount
+      ? '이 내역을 삭제할까요? 연결된 환불 기록도 함께 삭제돼요.'
+      : t.refundOf
+        ? '이 환불 기록을 삭제할까요? 원래 지출은 그대로 남아요.'
+        : '이 내역을 삭제할까요?';
+    if (!currentId || !confirm(message)) return;
+    await api.delete(`/households/${currentId}/transactions/${t.id}`);
     refresh();
     showToast('삭제했어요');
   }
@@ -379,7 +395,18 @@ export default function TransactionsPage() {
           const selectable = dutchMode && t.type === 'expense' && t.splitType === 'shared' && !t.isSettled;
           return (
             <li key={t.id} className={`transaction-item ${t.type}`}>
-              {dividingId === t.id && currentId ? (
+              {refundingId === t.id && currentId ? (
+                <RefundForm
+                  householdId={currentId}
+                  transaction={t}
+                  onCancel={() => setRefundingId(null)}
+                  onDone={(amount) => {
+                    setRefundingId(null);
+                    refresh();
+                    showToast(`${formatCurrency(amount)} 환불을 기록했어요`);
+                  }}
+                />
+              ) : dividingId === t.id && currentId ? (
                 <DivideForm
                   householdId={currentId}
                   transaction={t}
@@ -499,6 +526,12 @@ export default function TransactionsPage() {
                           <span className="split-badge">{splitBadgeLabel(t.splitType, t.payerSharePercent)}</span>
                         )}
                         {t.isSettled && <span className="split-badge settled">정산됨</span>}
+                        {t.refundOf && <span className="split-badge refund">환불</span>}
+                        {!!t.refundedAmount && (
+                          <span className="split-badge refund">
+                            {t.refundedAmount >= t.amount ? '전액 환불됨' : `${formatCurrency(t.refundedAmount)} 환불됨`}
+                          </span>
+                        )}
                         {t.bundleId && (
                           <span className="split-badge bundle" title="한 결제를 여러 카테고리로 나눈 조각이에요">
                             나눈 결제
@@ -513,16 +546,19 @@ export default function TransactionsPage() {
                     </div>
                   </div>
                   <div className="transaction-actions">
-                    <span className={`amount ${t.type}`}>
-                      {t.type === 'income' ? '+' : '-'}
-                      {formatCurrency(t.amount)}
-                    </span>
+                    <span className={`amount ${amountClass(t)}`}>{signedAmount(t)}</span>
                     {!dutchMode && (
                       <>
-                        <button onClick={() => startEdit(t)}>수정</button>
-                        {t.type === 'expense' && <button onClick={() => startDivide(t)}>나누기</button>}
+                        {/* 환불 기록은 원래 지출에 묶여 있어서 수정·나누기 대신 삭제만 된다 */}
+                        {!t.refundOf && <button onClick={() => startEdit(t)}>수정</button>}
+                        {t.type === 'expense' && !t.refundOf && (
+                          <button onClick={() => startDivide(t)}>나누기</button>
+                        )}
+                        {t.type === 'expense' && !t.refundOf && (t.refundedAmount ?? 0) < t.amount && (
+                          <button onClick={() => startRefund(t)}>환불</button>
+                        )}
                         {t.bundleId && <button onClick={() => handleMerge(t)}>합치기</button>}
-                        <button onClick={() => handleDelete(t.id)}>삭제</button>
+                        <button onClick={() => handleDelete(t)}>삭제</button>
                       </>
                     )}
                   </div>

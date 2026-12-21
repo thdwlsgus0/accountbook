@@ -1,6 +1,6 @@
 import { CSSProperties } from 'react';
 import { Transaction } from '../types';
-import { formatCurrency, splitBadgeLabel } from '../utils/format';
+import { amountClass, signedAmount, splitBadgeLabel } from '../utils/format';
 import ReceiptButton from './ReceiptButton';
 import { useNavigate } from 'react-router-dom';
 import MemoText from './MemoText';
@@ -54,10 +54,7 @@ export default function TransactionList({ transactions, highlightId }: Transacti
                 </p>
               </div>
             </div>
-            <span className={`amount ${t.type}`}>
-              {t.type === 'income' ? '+' : '-'}
-              {formatCurrency(t.amount)}
-            </span>
+            <span className={`amount ${amountClass(t)}`}>{signedAmount(t)}</span>
           </li>
         );
       })}

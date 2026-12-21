@@ -68,12 +68,16 @@ CREATE TABLE IF NOT EXISTS transactions (
   -- 한 결제를 여러 카테고리로 나눴을 때, 나눠진 조각들이 같은 값(UUID)을 가진다. 안 나눈 내역은 NULL.
   -- 조각마다 금액·카테고리만 다르고 나머지(날짜·낸 사람·분담·결제수단)는 같다.
   bundle_id CHAR(36) NULL,
+  -- 환불 기록이면 원래 지출의 id. 환불은 원래 지출의 카테고리·낸 사람·분담을 그대로 가진 "음수 금액 지출"이라
+  -- 합계·예산·정산이 따로 계산하지 않아도 원래 금액에서 환불만큼 줄어든다. 원래 지출을 지우면 환불도 같이 지운다.
+  refund_of INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
   INDEX idx_household_occurred (household_id, occurred_on),
-  INDEX idx_household_bundle (household_id, bundle_id)
+  INDEX idx_household_bundle (household_id, bundle_id),
+  INDEX idx_refund_of (refund_of)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 지출에 첨부하는 영수증 사진. 서버가 Vercel(서버리스)에서도 돌아서 로컬 디스크에 파일을 둘 수 없으므로

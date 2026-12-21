@@ -168,6 +168,9 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
 
   // 카드 문자에서 읽은 항목만 입력칸에 채운다. 못 읽은 항목은 사용자가 이미 적어둔 값을 그대로 둔다.
   function applySms(r: ParsedSms) {
+    // 취소 문자는 지출 칸을 채우지 않는다 (잘못 "기록하기"를 누르면 취소된 결제가 지출로 들어간다).
+    // 대신 문자 상자가 원래 지출을 찾아 환불로 기록하게 해준다.
+    if (r.isCancel) return;
     if (r.amount != null) setAmount(String(r.amount));
     if (r.merchant) setMemo(r.merchant);
     if (r.occurredOn) setOccurredOn(r.occurredOn);
@@ -257,7 +260,17 @@ export default function QuickAddForm({ householdId, categories, onAdded, onReque
         </button>
       </div>
 
-      {type === 'expense' && <SmsPasteBox key={smsKey} onParsed={applySms} />}
+      {type === 'expense' && (
+        <SmsPasteBox
+          key={smsKey}
+          onParsed={applySms}
+          householdId={householdId}
+          onRefunded={() => {
+            onAdded();
+            showToast('환불로 기록했어요');
+          }}
+        />
+      )}
 
       {type === 'expense' && (
         <TemplateBar householdId={householdId} templates={templates} onChanged={loadTemplates} onAdded={onAdded} />

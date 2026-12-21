@@ -167,6 +167,15 @@ const MIGRATIONS: Migration[] = [
       'ALTER TABLE transactions ADD INDEX idx_household_bundle (household_id, bundle_id)',
     ],
   },
+  {
+    // 환불 기록이 어느 지출의 환불인지. 환불은 음수 금액 지출로 저장한다.
+    name: 'column transactions.refund_of',
+    isApplied: columnExists('transactions', 'refund_of'),
+    statements: [
+      'ALTER TABLE transactions ADD COLUMN refund_of INT NULL',
+      'ALTER TABLE transactions ADD INDEX idx_refund_of (refund_of)',
+    ],
+  },
 ];
 
 async function runMigrations(): Promise<void> {

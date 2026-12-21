@@ -14,6 +14,17 @@ export function formatCurrency(amount: number): string {
   return `${new Intl.NumberFormat('ko-KR').format(amount)}원`;
 }
 
+// 내역 목록의 금액 표시. 수입은 +, 지출은 -, 환불(음수 금액 지출)은 돈이 돌아온 거라 +로 보여준다.
+export function signedAmount(t: { type: 'income' | 'expense'; amount: number }): string {
+  if (t.type === 'income') return `+${formatCurrency(t.amount)}`;
+  return t.amount < 0 ? `+${formatCurrency(-t.amount)}` : `-${formatCurrency(t.amount)}`;
+}
+
+// 금액에 붙일 색 클래스. 환불은 지출 칸에 있지만 들어온 돈이라 따로 표시한다.
+export function amountClass(t: { type: 'income' | 'expense'; amount: number }): string {
+  return t.type === 'expense' && t.amount < 0 ? 'refund' : t.type;
+}
+
 // 캘린더 칸처럼 좁은 공간에 쓰는 축약 표시. 1만원 이상이면 "3.5만" 식으로 줄인다.
 export function formatCompactCurrency(amount: number): string {
   if (amount >= 10000) {

@@ -493,7 +493,7 @@ describe('고정비 자동 감지', () => {
   });
 
   it('후보를 찾되, 이미 등록한 고정비와 "아니에요"로 넘긴 메모는 뺀다', async () => {
-    fakeDb.on(/FROM transactions\s+WHERE household_id = \? AND type = 'expense' AND memo IS NOT NULL/, [
+    fakeDb.on(/FROM transactions\s+WHERE household_id = \? AND type = 'expense' AND amount > 0 AND memo IS NOT NULL/, [
       ...['09', '10', '11'].map((m) => tx('넷플릭스', `2026-${m}-05`, 17000)),
       ...['09', '10', '11'].map((m) => tx('월세', `2026-${m}-01`, 500000)),
       ...['09', '10', '11'].map((m) => tx('헬스장', `2026-${m}-10`, 50000)),
@@ -960,6 +960,7 @@ describe('한 결제를 여러 카테고리로 나누기', () => {
     is_settled: 0,
     payment_method: 'card',
     bundle_id: null as string | null,
+    refund_of: null as number | null,
   };
   const original = (row: object | null = ORIGINAL) =>
     fakeDb.on(/FROM transactions WHERE id = \? AND household_id = \? FOR UPDATE/, row ? [row] : []);
@@ -1083,6 +1084,122 @@ describe('한 결제를 여러 카테고리로 나누기', () => {
       const res = await merge();
       expect(res.status).toBe(404);
       expect(fakeDb.callsMatching(/DELETE FROM transactions/)).toHaveLength(0);
+    });
+  });
+});
+
+describe('환불·취소', () => {
+  const ORIGINAL = {
+    id: 70,
+    user_id: 11,
+    type: 'expense',
+    amount: 89000,
+    memo: '무신사 셔츠',
+    category_id: 4,
+    split_type: 'shared',
+    payer_share_percent: 50,
+    payment_method: 'card',
+    refund_of: null as number | null,
+    categoryName: '쇼핑',
+  };
+  const original = (row: object | null = ORIGINAL) =>
+    fakeDb.on(/FROM transactions t LEFT JOIN categories c ON c\.id = t\.category_id\s+WHERE t\.id = \?/, row ? [row] : []);
+  const refunded = (amount: number) => fakeDb.on(/AS refunded FROM transactions WHERE refund_of = \?/, [{ refunded: amount }]);
+  const refund = (body: object) => request(app).post(`${base}/transactions/70/refund`).set(auth).send(body);
+
+  it('원래 지출의 카테고리·낸 사람·분담·결제수단을 가진 음수 지출로 기록한다 (정산 완료 표시는 물려받지 않음)', async () => {
+    original();
+    refunded(0);
+    fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 71 }));
+    const res = await refund({ amount: 89000, occurredOn: '2026-12-21' });
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ id: 71, refundable: 0 });
+    const [insert] = fakeDb.callsMatching(/INSERT INTO transactions/);
+    expect(insert.sql).not.toContain('is_settled');
+    expect(insert.params).toEqual([H, 11, 4, -89000, '환불: 무신사 셔츠', '2026-12-21', 'shared', 50, 'card', 70]);
+    expect(fakeDb.connection.commit).toHaveBeenCalled();
+  });
+
+  it('부분 환불은 남은 금액까지만 된다', async () => {
+    original();
+    refunded(50000);
+    const res = await refund({ amount: 40000, occurredOn: '2026-12-21' });
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toContain('39,000원');
+    expect(fakeDb.callsMatching(/INSERT INTO transactions/)).toHaveLength(0);
+    expect(fakeDb.connection.rollback).toHaveBeenCalled();
+  });
+
+  it('메모를 적으면 그 메모로 남긴다', async () => {
+    original();
+    refunded(0);
+    fakeDb.on(/INSERT INTO transactions/, ok({ insertId: 72 }));
+    const res = await refund({ amount: 10000, occurredOn: '2026-12-21', memo: ' 사이즈 교환 차액 ' });
+    expect(res.body.refundable).toBe(79000);
+    expect(fakeDb.callsMatching(/INSERT INTO transactions/)[0].params[4]).toBe('사이즈 교환 차액');
+  });
+
+  it.each([
+    ['수입', { type: 'income' }],
+    ['이미 환불 기록인 것', { refund_of: 3, amount: -1000 }],
+  ])('%s은 환불할 수 없다', async (_n, patch) => {
+    original({ ...ORIGINAL, ...patch });
+    const res = await refund({ amount: 1000, occurredOn: '2026-12-21' });
+    expect(res.status).toBe(400);
+  });
+
+  it.each([
+    ['금액 0', { amount: 0, occurredOn: '2026-12-21' }],
+    ['소수 금액', { amount: 10.5, occurredOn: '2026-12-21' }],
+    ['날짜 형식', { amount: 1000, occurredOn: '12/21' }],
+  ])('%s → 400, DB를 건드리지 않는다', async (_n, body) => {
+    const res = await refund(body);
+    expect(res.status).toBe(400);
+    expect(fakeDb.callsMatching(/FROM transactions/)).toHaveLength(0);
+  });
+
+  it('없는 내역이면 404', async () => {
+    original(null);
+    const res = await refund({ amount: 1000, occurredOn: '2026-12-21' });
+    expect(res.status).toBe(404);
+  });
+
+  it('환불 기록은 수정할 수 없다 (UPDATE 조건에 refund_of IS NULL)', async () => {
+    fakeDb.on(/UPDATE transactions\s+SET type = \?/, ok({ affectedRows: 0 }));
+    const res = await request(app)
+      .put(`${base}/transactions/71`)
+      .set(auth)
+      .send({ type: 'expense', amount: 1000, occurredOn: '2026-12-21' });
+    expect(res.status).toBe(404);
+    expect(fakeDb.callsMatching(/UPDATE transactions\s+SET type = \?/)[0].sql).toContain('refund_of IS NULL');
+  });
+
+  it('지출을 지우면 그 환불 기록도 같이 지운다', async () => {
+    fakeDb.on(/DELETE FROM transactions WHERE \(id = \? OR refund_of = \?\)/, ok());
+    const res = await request(app).delete(`${base}/transactions/70`).set(auth);
+    expect(res.status).toBe(204);
+    expect(fakeDb.callsMatching(/DELETE FROM transactions/)[0].params).toEqual(['70', '70', H]);
+  });
+
+  describe('취소 문자 → 원래 지출 찾기', () => {
+    it('같은 금액, 90일 안, 아직 환불 안 된 지출을 최근 것부터 준다', async () => {
+      fakeDb.on(/AND t\.refund_of IS NULL AND t\.amount = \?/, [
+        { id: 70, amount: 89000, hasReceipt: 0, refundedAmount: '0', refundOf: null },
+      ]);
+      const res = await request(app).get(`${base}/transactions/refund-candidates?amount=89000&date=2026-12-21`).set(auth);
+      expect(res.status).toBe(200);
+      expect(res.body.transactions).toEqual([
+        { id: 70, amount: 89000, hasReceipt: false, refundedAmount: 0, refundOf: null },
+      ]);
+      const [call] = fakeDb.callsMatching(/AND t\.refund_of IS NULL AND t\.amount = \?/);
+      expect(call.sql).toMatch(/INTERVAL 90 DAY/);
+      expect(call.sql).toMatch(/NOT EXISTS \(SELECT 1 FROM transactions r WHERE r\.refund_of = t\.id\)/);
+      expect(call.params).toEqual([H, 89000, '2026-12-21', '2026-12-21']);
+    });
+
+    it('금액이나 날짜가 이상하면 400', async () => {
+      const res = await request(app).get(`${base}/transactions/refund-candidates?amount=-5&date=2026-12-21`).set(auth);
+      expect(res.status).toBe(400);
     });
   });
 });

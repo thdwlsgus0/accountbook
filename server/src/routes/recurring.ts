@@ -118,7 +118,7 @@ router.get("/suggestions", async (req: Request, res: Response) => {
       `SELECT memo, amount, occurred_on AS occurredOn, category_id AS categoryId,
               split_type AS splitType, payer_share_percent AS payerSharePercent
        FROM transactions
-       WHERE household_id = ? AND type = 'expense' AND memo IS NOT NULL AND memo <> '' AND occurred_on >= ?`,
+       WHERE household_id = ? AND type = 'expense' AND amount > 0 AND memo IS NOT NULL AND memo <> '' AND occurred_on >= ?`,
       [req.householdId, sinceDate],
     ),
     pool.query<RowDataPacket[]>(

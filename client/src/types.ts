@@ -69,6 +69,10 @@ export interface Transaction {
   paymentMethod: PaymentMethod | null;
   // 한 결제를 여러 카테고리로 나눈 조각이면 같은 묶음끼리 같은 값. 안 나눈 내역은 null.
   bundleId?: string | null;
+  // 환불 기록이면 원래 지출의 id (금액은 음수). 아니면 null.
+  refundOf?: number | null;
+  // 이 지출에서 지금까지 환불된 금액 합계 (양수). 환불 없으면 0.
+  refundedAmount?: number;
 }
 
 export interface RecurringRule {

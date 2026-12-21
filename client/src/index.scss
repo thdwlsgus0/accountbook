@@ -668,6 +668,11 @@ form.card {
   color: var(--color-muted);
   vertical-align: middle;
 
+  &.refund {
+    background: var(--color-income-soft);
+    color: var(--color-income);
+  }
+
   &.bundle {
     background: color-mix(in srgb, var(--color-primary) 12%, transparent);
     color: var(--color-primary);
@@ -3339,4 +3344,52 @@ button.divide-add {
   padding: 0.3rem 0.7rem;
   font-size: 0.85rem;
   border-style: dashed;
+}
+
+// 환불(음수 지출): 돈이 돌아온 거라 수입 색으로
+.amount.refund {
+  color: var(--color-income);
+}
+
+// 환불·취소 기록
+.refund-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+
+  p {
+    margin: 0;
+  }
+}
+
+.refund-form-title {
+  font-weight: 600;
+}
+
+// 취소 문자 → 원래 지출 고르기
+.refund-candidates {
+  p {
+    margin: 0 0 0.35rem;
+  }
+
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.35rem 0;
+  }
+
+  button {
+    padding: 0.3rem 0.65rem;
+    font-size: 0.8rem;
+  }
 }
