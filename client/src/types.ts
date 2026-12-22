@@ -297,7 +297,10 @@ export interface YearlyReport {
 
 // 고정비 자동 감지 후보 (/recurring/suggestions)
 export interface RecurringSuggestion {
+  // 고정비(지출)인지 고정 수입인지
+  type: TransactionType;
   key: string;
+  // 메모 없이 카테고리로 묶인 수입이면 빈 문자열 (화면에서는 카테고리 이름을 보여준다)
   memo: string;
   amount: number;
   dayOfMonth: number;

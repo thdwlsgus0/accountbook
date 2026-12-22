@@ -14,6 +14,7 @@ vi.mock('../../api/client', () => ({
 const { default: RecurringSuggestions } = await import('../RecurringSuggestions');
 
 const netflix: RecurringSuggestion = {
+  type: 'expense',
   key: '넷플릭스',
   memo: '넷플릭스',
   amount: 17000,
@@ -31,7 +32,14 @@ function setup(suggestions: RecurringSuggestion[]) {
   const onAccepted = vi.fn();
   render(
     <ToastProvider>
-      <RecurringSuggestions householdId={1} categories={[{ id: 4, name: '문화/여가', type: 'expense', color: '#000', isDate: false }]} onAccepted={onAccepted} />
+      <RecurringSuggestions
+        householdId={1}
+        categories={[
+          { id: 4, name: '문화/여가', type: 'expense', color: '#000', isDate: false },
+          { id: 7, name: '용돈', type: 'income', color: '#000', isDate: false },
+        ]}
+        onAccepted={onAccepted}
+      />
     </ToastProvider>
   );
   return onAccepted;
@@ -75,5 +83,43 @@ describe('RecurringSuggestions', () => {
     expect(post).toHaveBeenCalledWith('/households/1/recurring/suggestions/dismiss', { key: '넷플릭스' });
     await waitFor(() => expect(screen.queryByText('넷플릭스')).not.toBeInTheDocument());
     expect(screen.getByText('통신비')).toBeInTheDocument();
+  });
+
+  describe('고정 수입', () => {
+    const salary: RecurringSuggestion = {
+      ...netflix,
+      type: 'income',
+      key: 'income:월급',
+      memo: '월급',
+      amount: 3000000,
+      dayOfMonth: 25,
+      categoryId: 1,
+      recordedThisMonth: false,
+    };
+
+    it('수입만 있으면 "고정 수입으로 등록할까요?"로 묻고, 수입으로 등록한다', async () => {
+      setup([salary]);
+      expect(await screen.findByText('💡 고정 수입으로 등록할까요?')).toBeInTheDocument();
+      expect(screen.getByText(/매월 25일 · \+3,000,000원/)).toBeInTheDocument();
+      expect(screen.queryByText(/하루 전에 알려드려요/)).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: '등록' }));
+      expect(post).toHaveBeenCalledWith(
+        '/households/1/recurring',
+        expect.objectContaining({ type: 'income', memo: '월급', amount: 3000000, dayOfMonth: 25 })
+      );
+      expect(await screen.findByText(/월급을\(를\) 고정 수입\(으\)로 등록했어요/)).toBeInTheDocument();
+    });
+
+    it('메모 없이 카테고리로 묶인 수입은 카테고리 이름으로 보여주고, 메모 없이 등록한다', async () => {
+      setup([{ ...salary, key: 'income:cat:7', memo: '', categoryId: 7, amount: 300000, dayOfMonth: 1 }]);
+      expect(await screen.findByText('용돈')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: '등록' }));
+      expect(post).toHaveBeenCalledWith('/households/1/recurring', expect.objectContaining({ type: 'income', memo: null }));
+    });
+
+    it('지출·수입이 같이 있으면 제목도 둘 다', async () => {
+      setup([netflix, salary]);
+      expect(await screen.findByText('💡 고정비·고정 수입으로 등록할까요?')).toBeInTheDocument();
+    });
   });
 });

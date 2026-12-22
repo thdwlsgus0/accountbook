@@ -96,7 +96,18 @@ describe('syncRecurringTransactions (고정비 자동 기록)', () => {
       const inserted = await run({ memo: '넷플릭스', amount: 17000, day_of_month: 5 }, [{ memo: '넷플릭스 #구독', categoryId: 9 }], 201);
       expect(inserted).toBe(0);
       const [check] = fakeDb.callsMatching(/occurred_on BETWEEN/);
-      expect(check.params).toEqual([201, 17000, '2026-11-02', '2026-11-08']);
+      expect(check.params).toEqual([201, 'expense', 17000, 17000, '2026-11-02', '2026-11-08']);
+    });
+
+    it('수입(월급) 규칙은 같은 수입 종류에서 금액 ±20% 안이면 이미 넣은 것으로 본다', async () => {
+      const inserted = await run(
+        { type: 'income', memo: '월급', category_id: 1, amount: 3000000, day_of_month: 25 },
+        [{ memo: '월급', categoryId: 1 }],
+        205
+      );
+      expect(inserted).toBe(0);
+      const [check] = fakeDb.callsMatching(/occurred_on BETWEEN/);
+      expect(check.params).toEqual([205, 'income', 2400000, 3600000, '2026-11-22', '2026-11-28']);
     });
 
     it('메모가 있는 규칙은 메모가 다르면(같은 카테고리·같은 금액의 다른 구독) 그대로 기록한다', async () => {

@@ -5,7 +5,7 @@ import { requireAuth } from "../middlewares/auth.js";
 import { requireHouseholdMember } from "../middlewares/household.js";
 import { currentYearMonth } from "../utils/date.js";
 import { invalidateRecurringSync } from "../utils/recurring.js";
-import { detectRecurring, DetectRow, memoKey } from "../utils/recurringDetect.js";
+import { detectRecurring, DetectRow, suggestionKey } from "../utils/recurringDetect.js";
 import { parseSplit, SplitType } from "../utils/split.js";
 
 const router = Router({ mergeParams: true });
@@ -115,14 +115,16 @@ router.get("/suggestions", async (req: Request, res: Response) => {
 
   const [[rows], [rules], [dismissed]] = await Promise.all([
     pool.query<(RowDataPacket & DetectRow)[]>(
-      `SELECT memo, amount, occurred_on AS occurredOn, category_id AS categoryId,
+      `SELECT type, memo, amount, occurred_on AS occurredOn, category_id AS categoryId,
               split_type AS splitType, payer_share_percent AS payerSharePercent
        FROM transactions
-       WHERE household_id = ? AND type = 'expense' AND amount > 0 AND memo IS NOT NULL AND memo <> '' AND occurred_on >= ?`,
+       WHERE household_id = ? AND amount > 0 AND occurred_on >= ?
+         AND refund_of IS NULL AND bundle_id IS NULL
+         AND (type = 'income' OR (memo IS NOT NULL AND memo <> ''))`,
       [req.householdId, sinceDate],
     ),
     pool.query<RowDataPacket[]>(
-      "SELECT memo FROM recurring_transactions WHERE household_id = ?",
+      "SELECT type, memo, category_id AS categoryId FROM recurring_transactions WHERE household_id = ?",
       [req.householdId],
     ),
     pool.query<RowDataPacket[]>(
@@ -132,7 +134,7 @@ router.get("/suggestions", async (req: Request, res: Response) => {
   ]);
 
   const ignored = new Set<string>([
-    ...rules.map((r) => memoKey(r.memo)).filter(Boolean),
+    ...rules.map((r) => suggestionKey(r.type, r.memo, r.categoryId)).filter((k): k is string => !!k),
     ...dismissed.map((d) => String(d.memoKey)),
   ]);
   res.json({ suggestions: detectRecurring(rows, ignored, now) });

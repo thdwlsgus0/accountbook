@@ -493,22 +493,33 @@ describe('고정비 자동 감지', () => {
   });
 
   it('후보를 찾되, 이미 등록한 고정비와 "아니에요"로 넘긴 메모는 뺀다', async () => {
-    fakeDb.on(/FROM transactions\s+WHERE household_id = \? AND type = 'expense' AND amount > 0 AND memo IS NOT NULL/, [
+    fakeDb.on(/FROM transactions\s+WHERE household_id = \? AND amount > 0 AND occurred_on >= \?/, [
       ...['09', '10', '11'].map((m) => tx('넷플릭스', `2026-${m}-05`, 17000)),
       ...['09', '10', '11'].map((m) => tx('월세', `2026-${m}-01`, 500000)),
       ...['09', '10', '11'].map((m) => tx('헬스장', `2026-${m}-10`, 50000)),
+      ...['09', '10', '11'].map((m) => ({ ...tx('월급', `2026-${m}-25`, 3000000), type: 'income' })),
+      ...['09', '10', '11'].map((m) => ({ ...tx('', `2026-${m}-10`, 200000), type: 'income', categoryId: 7 })),
     ]);
-    fakeDb.on(/SELECT memo FROM recurring_transactions/, [{ memo: '월세' }]);
+    // 등록된 고정비: 월세(지출), 메모 없는 카테고리 7 수입
+    fakeDb.on(/FROM recurring_transactions WHERE household_id = \?/, [
+      { type: 'expense', memo: '월세', categoryId: 4 },
+      { type: 'income', memo: null, categoryId: 7 },
+    ]);
     fakeDb.on(/FROM recurring_suggestion_dismissals/, [{ memoKey: '헬스장' }]);
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 11, 12));
     const res = await request(app).get(`${base}/recurring/suggestions`).set(auth);
     vi.useRealTimers();
     expect(res.status).toBe(200);
-    expect(res.body.suggestions.map((s: { memo: string }) => s.memo)).toEqual(['넷플릭스']);
-    // 최근 6개월(7월 1일부터)만 본다
-    const [call] = fakeDb.callsMatching(/AND memo IS NOT NULL/);
+    expect(res.body.suggestions.map((s: { type: string; memo: string }) => `${s.type}:${s.memo}`)).toEqual([
+      'expense:넷플릭스',
+      'income:월급',
+    ]);
+    // 최근 6개월(7월 1일부터)만, 환불·나눈 조각은 빼고 본다. 수입은 메모가 없어도 본다.
+    const [call] = fakeDb.callsMatching(/AND amount > 0 AND occurred_on >= \?/);
     expect(call.params).toEqual([H, '2026-07-01']);
+    expect(call.sql).toContain('refund_of IS NULL AND bundle_id IS NULL');
+    expect(call.sql).toContain("type = 'income' OR (memo IS NOT NULL AND memo <> '')");
   });
 
   it('"아니에요"는 가계부 전체에 기억하고, 같은 메모를 두 번 넘겨도 에러가 나지 않는다', async () => {

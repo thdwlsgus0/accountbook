@@ -13,6 +13,7 @@ interface RecurringSuggestionsProps {
 
 // 고정비 자동 감지: 매달 같은 날·비슷한 금액으로 기록되는 지출을 "고정비로 등록할까요?"로 권한다.
 // 등록하면 다음부터 자동 기록과 결제일 D-1 알림이 따라오고, "아니에요"는 가계부 전체에 기억해 다시 묻지 않는다.
+// 월급처럼 매달 들어오는 수입도 "고정 수입"으로 같이 권한다 (자동 기록만, 하루 전 알림은 지출에만).
 export default function RecurringSuggestions({ householdId, categories, onAccepted }: RecurringSuggestionsProps) {
   const { showToast } = useToast();
   const [suggestions, setSuggestions] = useState<RecurringSuggestion[]>([]);
@@ -28,15 +29,21 @@ export default function RecurringSuggestions({ householdId, categories, onAccept
     load().catch(() => setSuggestions([]));
   }, [load]);
 
+  // 카테고리로 묶인 수입은 메모가 없어서 카테고리 이름으로 부른다.
+  const nameOf = (s: RecurringSuggestion) =>
+    s.memo || categories.find((c) => c.id === s.categoryId)?.name || (s.type === 'income' ? '수입' : '지출');
+
   async function accept(s: RecurringSuggestion) {
     setBusyKey(s.key);
     const today = new Date();
+    const name = nameOf(s);
+    const kind = s.type === 'income' ? '고정 수입' : '고정비';
     try {
       await api.post(`/households/${householdId}/recurring`, {
-        type: 'expense',
+        type: s.type,
         amount: s.amount,
         categoryId: s.categoryId,
-        memo: s.memo,
+        memo: s.memo || null,
         dayOfMonth: s.dayOfMonth,
         splitType: s.splitType,
         payerSharePercent: s.payerSharePercent,
@@ -46,10 +53,10 @@ export default function RecurringSuggestions({ householdId, categories, onAccept
       setSuggestions((prev) => prev.filter((x) => x.key !== s.key));
       showToast(
         s.recordedThisMonth
-          ? `${s.memo}을(를) 고정비로 등록했어요. 다음 달부터 매월 ${s.dayOfMonth}일에 자동으로 기록돼요`
+          ? `${name}을(를) ${kind}(으)로 등록했어요. 다음 달부터 매월 ${s.dayOfMonth}일에 자동으로 기록돼요`
           : s.dayOfMonth <= today.getDate()
-            ? `${s.memo}을(를) 고정비로 등록하고, 이번 달 것도 기록했어요`
-            : `${s.memo}을(를) 고정비로 등록했어요. 이번 달 ${s.dayOfMonth}일부터 자동으로 기록돼요`
+            ? `${name}을(를) ${kind}(으)로 등록하고, 이번 달 것도 기록했어요`
+            : `${name}을(를) ${kind}(으)로 등록했어요. 이번 달 ${s.dayOfMonth}일부터 자동으로 기록돼요`
       );
       onAccepted();
     } catch (err) {
@@ -73,11 +80,16 @@ export default function RecurringSuggestions({ householdId, categories, onAccept
 
   if (suggestions.length === 0) return null;
 
+  const hasExpense = suggestions.some((s) => s.type === 'expense');
+  const hasIncome = suggestions.some((s) => s.type === 'income');
+  const title = hasExpense && hasIncome ? '고정비·고정 수입으로' : hasIncome ? '고정 수입으로' : '고정비로';
+
   return (
     <section className="card recurring-suggestions">
-      <h3>💡 고정비로 등록할까요?</h3>
+      <h3>💡 {title} 등록할까요?</h3>
       <p className="muted small">
-        매달 같은 날 비슷한 금액으로 기록된 지출이에요. 등록하면 자동으로 기록되고 결제일 하루 전에 알려드려요.
+        매달 같은 날 비슷한 금액으로 기록된 {hasExpense && hasIncome ? '지출·수입' : hasIncome ? '수입' : '지출'}이에요.
+        등록하면 매달 자동으로 기록돼요{hasExpense ? ' (지출은 결제일 하루 전에 알려드려요)' : ''}.
       </p>
       <ul className="recurring-suggestion-list">
         {suggestions.map((s) => {
@@ -85,10 +97,14 @@ export default function RecurringSuggestions({ householdId, categories, onAccept
           return (
             <li key={s.key} className="recurring-suggestion">
               <div className="recurring-suggestion-main">
-                <strong>{s.memo}</strong>
+                <strong>
+                  {nameOf(s)}
+                  {s.type === 'income' && <span className="split-badge refund">수입</span>}
+                </strong>
                 <span className="muted small">
-                  매월 {s.dayOfMonth}일 · {formatCurrency(s.amount)}
-                  {category ? ` · ${category.name}` : ''} · 최근 {s.monthsSeen}개월
+                  매월 {s.dayOfMonth}일 · {s.type === 'income' ? '+' : ''}
+                  {formatCurrency(s.amount)}
+                  {category && s.memo ? ` · ${category.name}` : ''} · 최근 {s.monthsSeen}개월
                 </span>
               </div>
               <div className="recurring-suggestion-actions">

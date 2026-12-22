@@ -3,8 +3,12 @@ import { extractTags } from './tags.js';
 // 고정비 자동 감지: 손으로(또는 카드 문자·파일로) 매달 기록하고 있는 지출 중 고정비로 등록할 만한 것을 찾는다.
 // 같은 메모가 최근 6개월 중 3개월 이상, 한 달에 한 번씩, 비슷한 금액(±15%)·비슷한 날짜(6일 안쪽)에 나왔고,
 // 최근까지 계속되고 있으면 후보로 본다. 스타벅스처럼 한 달에 여러 번 나오는 곳은 고정비가 아니라 뺀다.
+// 수입(월급·용돈·임대료 수입 등)도 같은 방식으로 "고정 수입" 후보를 찾는다. 다른 점은:
+// - 월급은 수당·공제로 매달 조금씩 달라서 금액 허용 폭을 ±20%로 넓게 본다
+// - 월급은 메모 없이 "급여" 카테고리만 골라 기록하는 경우가 많아서, 메모가 없으면 카테고리로 묶는다
 
 export interface DetectRow {
+  type?: 'income' | 'expense'; // 없으면 지출
   memo: string | null;
   amount: number;
   occurredOn: string; // YYYY-MM-DD
@@ -14,8 +18,11 @@ export interface DetectRow {
 }
 
 export interface RecurringSuggestion {
-  key: string; // 비교용 메모 (태그·공백·대소문자 무시) — "아니에요"로 넘길 때 이 값으로 기억한다
-  memo: string; // 가장 최근 기록의 메모(태그 뺀 것)
+  type: 'income' | 'expense';
+  // "아니에요"로 넘길 때 이 값으로 기억한다. 지출은 비교용 메모(태그·공백·대소문자 무시) 그대로(예전 기록과 호환),
+  // 수입은 "income:메모", 메모 없는 수입은 "income:cat:카테고리id".
+  key: string;
+  memo: string; // 가장 최근 기록의 메모(태그 뺀 것). 카테고리로 묶은 수입이면 빈 문자열
   amount: number; // 가장 최근 금액 (요금이 바뀌었으면 바뀐 금액으로 등록되게)
   dayOfMonth: number; // 1~28 (고정비 규칙이 허용하는 범위)
   categoryId: number | null;
@@ -27,7 +34,9 @@ export interface RecurringSuggestion {
 }
 
 export const MIN_MONTHS = 3;
-const AMOUNT_TOLERANCE = 0.15;
+const AMOUNT_TOLERANCE = { expense: 0.15, income: 0.2 };
+// 종류마다 최대 몇 개까지 권할지
+const MAX_PER_TYPE = 5;
 const MAX_DAY_SPREAD = 6;
 
 function stripTags(memo: string): string {
@@ -61,20 +70,29 @@ function previousMonth(month: string): string {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
 }
 
-// rows: 최근 6개월 지출 / ignoredKeys: 이미 고정비로 등록된 메모 + "아니에요"로 넘긴 메모
+// 후보를 묶고 기억하는 키. 지출은 예전 "아니에요" 기록과 맞게 메모 키 그대로 쓴다.
+export function suggestionKey(type: 'income' | 'expense', memo: string | null, categoryId: number | null): string | null {
+  const key = memoKey(memo);
+  if (type === 'expense') return key || null;
+  if (key) return `income:${key}`;
+  return categoryId !== null ? `income:cat:${categoryId}` : null;
+}
+
+// rows: 최근 6개월 지출·수입 / ignoredKeys: 이미 등록된 고정비·고정 수입의 키 + "아니에요"로 넘긴 키
 export function detectRecurring(rows: DetectRow[], ignoredKeys: Set<string>, today: Date): RecurringSuggestion[] {
   const thisMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   const lastMonth = previousMonth(thisMonth);
 
   const groups = new Map<string, DetectRow[]>();
   for (const row of rows) {
-    const key = memoKey(row.memo);
-    if (!key || key === '(고정비자동등록)' || ignoredKeys.has(key)) continue;
+    const key = suggestionKey(row.type ?? 'expense', row.memo, row.categoryId);
+    if (!key || key.endsWith('(고정비자동등록)') || ignoredKeys.has(key)) continue;
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
 
   const suggestions: RecurringSuggestion[] = [];
   for (const [key, list] of groups) {
+    const type = list[0].type ?? 'expense';
     const byMonth = new Map<string, DetectRow[]>();
     for (const row of list) byMonth.set(monthOf(row.occurredOn), [...(byMonth.get(monthOf(row.occurredOn)) ?? []), row]);
 
@@ -87,13 +105,14 @@ export function detectRecurring(rows: DetectRow[], ignoredKeys: Set<string>, tod
 
     const amounts = list.map((r) => r.amount);
     const mid = median(amounts);
-    if (amounts.some((a) => Math.abs(a - mid) > mid * AMOUNT_TOLERANCE)) continue;
+    if (amounts.some((a) => Math.abs(a - mid) > mid * AMOUNT_TOLERANCE[type])) continue;
 
     const days = list.map((r) => Number(r.occurredOn.slice(8, 10)));
     if (Math.max(...days) - Math.min(...days) > MAX_DAY_SPREAD) continue;
 
     const latest = [...list].sort((a, b) => b.occurredOn.localeCompare(a.occurredOn))[0];
     suggestions.push({
+      type,
       key,
       memo: stripTags(latest.memo ?? ''),
       amount: latest.amount,
@@ -105,6 +124,10 @@ export function detectRecurring(rows: DetectRow[], ignoredKeys: Set<string>, tod
       recordedThisMonth: byMonth.has(thisMonth),
     });
   }
-  // 금액이 큰 것부터 (월세·보험처럼 놓치면 아픈 것)
-  return suggestions.sort((a, b) => b.amount - a.amount).slice(0, 5);
+  // 금액이 큰 것부터 (월세·보험처럼 놓치면 아픈 것), 지출·수입 각각 최대 5개
+  const sorted = suggestions.sort((a, b) => b.amount - a.amount);
+  return [
+    ...sorted.filter((s) => s.type === 'expense').slice(0, MAX_PER_TYPE),
+    ...sorted.filter((s) => s.type === 'income').slice(0, MAX_PER_TYPE),
+  ];
 }
