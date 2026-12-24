@@ -1214,3 +1214,64 @@ describe('환불·취소', () => {
     });
   });
 });
+
+describe('목표 자동 적립 설정', () => {
+  const goals = `${base}/goals`;
+
+  it('목록을 볼 때 이번 달 자동 적립을 먼저 하고, 설정을 함께 준다', async () => {
+    fakeDb.on(/auto_amount IS NOT NULL AND auto_day <= \?/, []);
+    fakeDb.on(/FROM savings_goals g\s+LEFT JOIN users au/, [
+      { id: 3, name: '제주도', autoAmount: 100000, autoDay: 25, autoUserName: '지수' },
+    ]);
+    const res = await request(app).get(goals).set(auth);
+    expect(res.status).toBe(200);
+    expect(res.body.goals[0]).toMatchObject({ autoAmount: 100000, autoDay: 25, autoUserName: '지수' });
+    const order = fakeDb.calls.map((c) => c.sql).filter((s) => /savings_goals/.test(s));
+    expect(order[0]).toMatch(/auto_amount IS NOT NULL/); // 적립 확인이 먼저
+  });
+
+  describe('켜기', () => {
+    const put = (body: object) => request(app).put(`${goals}/3/auto`).set(auth).send(body);
+    const today = new Date();
+    const thisMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+
+    it('적립일이 이번 달에 이미 지났으면 기본은 다음 달부터 (이번 달은 건너뜀 표시)', async () => {
+      fakeDb.on(/UPDATE savings_goals\s+SET auto_amount = \?/, ok());
+      const res = await put({ amount: 100000, dayOfMonth: 1 });
+      expect(res.status).toBe(204);
+      expect(fakeDb.callsMatching(/SET auto_amount = \?/)[0].params).toEqual([100000, 1, ME, thisMonth, '3', H]);
+    });
+
+    it('"이번 달 것도 적립"이면 건너뜀 표시 없이 저장해서 바로 적립되게 한다', async () => {
+      fakeDb.on(/UPDATE savings_goals\s+SET auto_amount = \?/, ok());
+      await put({ amount: 100000, dayOfMonth: 1, includeThisMonth: true });
+      expect(fakeDb.callsMatching(/SET auto_amount = \?/)[0].params[3]).toBeNull();
+    });
+
+    it.each([
+      ['금액 0', { amount: 0, dayOfMonth: 5 }],
+      ['29일', { amount: 1000, dayOfMonth: 29 }],
+      ['0일', { amount: 1000, dayOfMonth: 0 }],
+      ['금액이 문자', { amount: '십만원', dayOfMonth: 5 }],
+    ])('%s → 400', async (_n, body) => {
+      const res = await put(body);
+      expect(res.status).toBe(400);
+      expect(fakeDb.callsMatching(/UPDATE savings_goals/)).toHaveLength(0);
+    });
+
+    it('다른 가계부 목표면 404', async () => {
+      fakeDb.on(/UPDATE savings_goals\s+SET auto_amount = \?/, ok({ affectedRows: 0 }));
+      const res = await put({ amount: 100000, dayOfMonth: 5 });
+      expect(res.status).toBe(404);
+    });
+  });
+
+  it('끄면 설정만 지우고 적립된 금액은 그대로 둔다', async () => {
+    fakeDb.on(/SET auto_amount = NULL/, ok());
+    const res = await request(app).delete(`${goals}/3/auto`).set(auth);
+    expect(res.status).toBe(204);
+    const [call] = fakeDb.callsMatching(/SET auto_amount = NULL/);
+    expect(call.sql).not.toContain('current_amount');
+    expect(call.params).toEqual(['3', H]);
+  });
+});

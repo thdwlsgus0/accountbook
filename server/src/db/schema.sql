@@ -210,6 +210,12 @@ CREATE TABLE IF NOT EXISTS savings_goals (
   target_amount INT NOT NULL,
   current_amount INT NOT NULL DEFAULT 0,
   target_date DATE NULL,
+  -- 자동 적립: 매달 auto_day일(1~28)에 auto_amount원을 auto_user_id(설정한 사람) 이름으로 적립한다.
+  -- auto_last_month는 마지막으로 자동 적립한(또는 건너뛰기로 한) 달. 설정 안 했으면 넷 다 NULL.
+  auto_amount INT NULL,
+  auto_day TINYINT NULL,
+  auto_user_id INT NULL,
+  auto_last_month CHAR(7) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -149,6 +149,10 @@ export interface SavingsGoal {
   createdAt: string;
   // 마지막으로 적립한 날짜(YYYY-MM-DD). 한 번도 안 했으면 null. 저축 정체 리마인드에 쓴다.
   lastContributedOn: string | null;
+  // 자동 적립 설정 (매달 autoDay일에 autoAmount원, autoUserName 이름으로). 안 켰으면 null.
+  autoAmount?: number | null;
+  autoDay?: number | null;
+  autoUserName?: string | null;
 }
 
 export interface ApiError {

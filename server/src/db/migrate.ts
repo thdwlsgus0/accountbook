@@ -176,6 +176,18 @@ const MIGRATIONS: Migration[] = [
       'ALTER TABLE transactions ADD INDEX idx_refund_of (refund_of)',
     ],
   },
+  {
+    // 목표 자동 적립 설정 (매달 auto_day일에 auto_amount원, auto_user_id 이름으로)
+    name: 'columns savings_goals.auto_*',
+    isApplied: columnExists('savings_goals', 'auto_amount'),
+    statements: [
+      `ALTER TABLE savings_goals
+         ADD COLUMN auto_amount INT NULL,
+         ADD COLUMN auto_day TINYINT NULL,
+         ADD COLUMN auto_user_id INT NULL,
+         ADD COLUMN auto_last_month CHAR(7) NULL`,
+    ],
+  },
 ];
 
 async function runMigrations(): Promise<void> {

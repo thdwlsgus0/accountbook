@@ -4,6 +4,7 @@ import { SavingsGoal } from '../types';
 import { formatCurrency, localDateString } from '../utils/format';
 import { isGoalStalled, shouldRemindStalledGoals } from '../utils/goals';
 import Spinner from './Spinner';
+import GoalAutoSave from './GoalAutoSave';
 
 interface GoalCardProps {
   goal: SavingsGoal;
@@ -50,6 +51,7 @@ export default function GoalCard({ goal, householdId, onChange }: GoalCardProps)
           적립
         </button>
       </form>
+      <GoalAutoSave goal={goal} householdId={householdId} onChange={onChange} />
     </div>
   );
 }
