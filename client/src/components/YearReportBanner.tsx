@@ -2,15 +2,16 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { readDismissed, writeDismissed } from '../utils/storage';
 
-// 12월엔 올해 결산, 1월엔 지난해 결산을 대시보드에 한 번 권한다. 닫으면 그해 결산은 다시 안 띄운다.
+// 매년 12월에만 그해 결산을 대시보드에 한 번 권한다. 닫으면 그해 결산은 다시 안 띄운다.
+// (예전엔 1월에도 지난해 결산을 띄웠는데, 새해가 시작됐는데 계속 보이는 게 거슬려서 12월만 남겼다.
+//  지난해 결산은 연말 결산 화면(/report)에서 언제든 볼 수 있다)
 export default function YearReportBanner({ householdId }: { householdId: number }) {
   const now = new Date();
-  const month = now.getMonth() + 1;
-  const year = month === 12 ? now.getFullYear() : now.getFullYear() - 1;
+  const year = now.getFullYear();
   const storageKey = `yearReportDismissed:${householdId}`;
   const [dismissed, setDismissed] = useState(() => readDismissed(storageKey) === String(year));
 
-  if ((month !== 12 && month !== 1) || dismissed) return null;
+  if (now.getMonth() !== 11 || dismissed) return null;
 
   return (
     <section className="card upcoming-banner year-report-banner" role="status">
