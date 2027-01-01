@@ -124,8 +124,10 @@ export default function DashboardPage() {
 
   const budgetCategories = summary.categories.filter((c) => c.budgetLimit != null);
   // 예산 소진 속도는 진행 중인 이번 달에만 의미가 있다 (지난달은 이미 끝났고, 다음 달은 아직 안 씀).
+  // 버튼으로 고른 달(month)이 아니라 "지금 화면에 보이는 숫자의 달(summary.month)"로 판단한다.
+  // month로 보면 새 달 숫자가 오기도 전에 위쪽 예산 알림이 먼저 생기거나 사라져서 요약 카드가 위아래로 튀었다.
   const today = new Date();
-  const isThisMonth = month === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const isThisMonth = summary.month === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   const paces = new Map(
     isThisMonth ? budgetCategories.map((c) => [c.categoryId, computeBudgetPace(c, recurringRules, today)] as const) : []
   );

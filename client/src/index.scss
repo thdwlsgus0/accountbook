@@ -522,11 +522,14 @@ form.card {
 
 .summary-cards {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  // minmax(0, 1fr): 칸 너비를 항상 1/3로 고정한다. 그냥 1fr이면 숫자가 굴러가며 길어질 때
+  // 그 칸이 내용만큼 넓어져서 세 카드가 좌우로 흔들렸다.
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.6rem;
 }
 
 .summary-card {
+  min-width: 0;
   text-align: center;
   border-top: 3px solid var(--color-border);
 
@@ -569,6 +572,8 @@ form.card {
   margin: 0.3rem 0 0;
   letter-spacing: -0.02em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .quick-amount {
@@ -2562,28 +2567,18 @@ span.memo-tag {
   transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
-// 달 넘기기: 넘긴 방향에서 요약 카드가 미끄러져 들어온다.
-@keyframes slide-from-right {
+// 달 넘기기: 새 달의 요약 카드가 제자리에서 은은하게 나타난다.
+// (예전엔 좌우로 28px 미끄러져 들어왔는데, 카드가 움직여 보이고 잠깐 화면 폭을 넘어 흔들렸다)
+@keyframes summary-fade-in {
   from {
-    opacity: 0;
-    transform: translateX(28px);
-  }
-}
-
-@keyframes slide-from-left {
-  from {
-    opacity: 0;
-    transform: translateX(-28px);
+    opacity: 0.35;
   }
 }
 
 .summary-cards {
-  &.slide-left {
-    animation: slide-from-right 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
+  &.slide-left,
   &.slide-right {
-    animation: slide-from-left 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation: summary-fade-in 0.2s ease;
   }
 
   // 다음 달 숫자를 받아오는 동안은 지금 카드를 살짝 흐리게 해서 바뀌는 중임을 보여준다.
